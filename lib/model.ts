@@ -1,4 +1,4 @@
-// Token Radar v4 — a size-only value model, fitted from the sealed snapshot at runtime.
+// Token Radar v6 — a bounded size, growth and maturity value model, fitted from the sealed snapshot at runtime.
 //
 // What this radar claims: for each pre-token protocol, the token value its own
 // record implies — the fitted market value of a protocol that size, growing that
@@ -9,16 +9,17 @@
 //   implied = fittedSize(TVL) x growth(7-day change) x maturity(age with no token)
 //
 // fittedSize comes from a Huber log-log fit of market cap on TVL over the 87
-// tokenized protocols whose market-cap/TVL ratio sits in [0.02, 1.5]. growth and
-// maturity are bounded linear factors (1 + w*g7) and (1 + m*agefrac) whose weights
-// w and m are grid-searched at runtime for the best 10-fold miss — the search is
-// part of the program, not a constant copied in. The walk-forward miss is
-// reported as a check, not hidden: the growth/maturity terms help the 10-fold
-// and are about flat out-of-time, and the Model tab says so.
+// tokenized protocols whose market-cap/TVL ratio sits in [0.02, 1.5]. Growth is
+// a bounded momentum factor, 1 + w*tanh(clipped 7-day change / scale), so a
+// one-week spike is compressed instead of being extrapolated linearly.
+// Maturity is 1 + m*agefrac. Scale, w and m are selected at runtime from a
+// small declared grid by the geometric mean of the fixed-fold miss and the
+// older-to-newer walk-forward miss; neither validation view is hidden.
 //
-// Verdicts are economics, not predictions: net = implied x 1e-5 - $80 of farming
-// cost (2.5 hours at $25/h plus about $17 of gas over 8 weekly actions). FARM
-// when net clears $500, MARGINAL when it clears $100, else SKIP.
+// Verdicts are economics, not predictions: net = implied x 1e-5 minus that
+// row's own farm-plan cost (estimated gas plus active minutes at $25/hour;
+// capital is tied up and withdrawn, not spent). FARM when net clears $500,
+// MARGINAL when it clears $100, else SKIP.
 //
 // The board ranks every pre-token protocol that passes the snapshot's own
 // watchlist rule (no token on record, not a versioned pool, not in an excluded
@@ -58,6 +59,7 @@ export interface ModelFit {
   size_n: number;
   mult_100m: number;
   growth_weight: number;
+  growth_scale: number;
   growth_floor: number;
   growth_cap: number;
   maturity_weight: number;
@@ -65,6 +67,7 @@ export interface ModelFit {
   unknown_age_days: number;
   miss_10fold: number;
   miss_walk_forward: number;
+  selection_score: number;
   wf_n: number;
   resid_p25: number;
   resid_p75: number;
@@ -72,7 +75,7 @@ export interface ModelFit {
 }
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-v4-size';
+export const MODEL_VERSION = 'radar-v6-bounded';
 
 /** A farm step: the action, what it costs, and how long it takes. */
 export interface FarmStep {
@@ -101,12 +104,16 @@ export interface BoardRow {
   growth_multiplier: number;
   maturity_multiplier: number;
   implied_value_usd: number;
+  implied_low_usd: number;
+  implied_high_usd: number;
   verdict: 'FARM' | 'MARGINAL' | 'SKIP';
   verdict_net_usd: number;
   farm_capital_usd: number;
   farm_gas_usd: number;
   farm_active_minutes: number;
   farm_hold_days: number;
+  farm_cost_usd: number;
+  flags: string[];
   farm_steps: string[];
 }
 
@@ -126,12 +133,16 @@ export interface RadarRow {
   growth_multiplier: number;
   maturity_multiplier: number;
   implied_value_usd: number;
+  implied_low_usd: number;
+  implied_high_usd: number;
   verdict: 'FARM' | 'MARGINAL' | 'SKIP';
   verdict_net_usd: number;
   farm_capital_usd: number;
   farm_gas_usd: number;
   farm_active_minutes: number;
   farm_hold_days: number;
+  farm_cost_usd: number;
+  flags: string[];
   farm_steps: string[];
 }
 
@@ -161,11 +172,15 @@ export interface RadarData {
   floor_usd: number;
   model_version: string;
   model: ModelFit;
-  verdict_params: { drop_share: number; cost_usd: number; farm_net_min: number; marginal_net_min: number };
+  verdict_params: { drop_share: number; time_rate_usd: number; farm_net_min: number; marginal_net_min: number };
   verdict_counts: { FARM: number; MARGINAL: number; SKIP: number };
   watchlist_size: number;
   board_size: number;
+  board_below_floor: number;
   live_size: number;
+  live_total: number;
+  total_protocols: number;
+  data_quality: { age_unknown: number; growth_missing: number; growth_clipped: number };
   ledger: { ranked: number; set_aside: number; set_aside_token: number; set_aside_rules: Record<string, number> };
   ledger_rows: LedgerEntry[];
   size_comps: { tvl_usd: number; mcap_usd: number }[];
@@ -186,7 +201,7 @@ const DAY_MS = 86_400_000;
 /** The verdict economics, stated here and in the dashboard's Model tab. */
 export const VERDICT = {
   drop_share: 1e-5,
-  cost_usd: 80,
+  time_rate_usd: 25,
   farm_net_min: 500,
   marginal_net_min: 100,
 };
@@ -296,6 +311,11 @@ function growthFrac(p: SnapshotProtocol): number {
   return clip(finite(p.change_7d, 0), GROWTH_CLIP.floor, GROWTH_CLIP.cap) / 100;
 }
 
+/** Bounded momentum: tanh compresses a one-week spike before the fitted weight applies. */
+function growthSignal(p: SnapshotProtocol, scale: number): number {
+  return Math.tanh(growthFrac(p) / scale);
+}
+
 /** Age as a fraction of the maturity cap; a missing listing date counts as 365 days. */
 function ageFrac(p: SnapshotProtocol, asOf: string): number {
   const age = ageDays(asOf, p.listed_at) ?? UNKNOWN_AGE_DAYS;
@@ -310,7 +330,7 @@ export function impliedValue(
 ): { size: number; growthMult: number; maturityMult: number; implied: number; age: number | null } {
   const age = ageDays(asOf, p.listed_at);
   const size = 10 ** (fit.intercept + fit.slope * log10(p.tvl_usd));
-  const growthMult = 1 + fit.growth_weight * growthFrac(p);
+  const growthMult = 1 + fit.growth_weight * growthSignal(p, fit.growth_scale);
   const maturityMult = 1 + fit.maturity_weight * ageFrac(p, asOf);
   const implied = Math.max(1, Math.round(size * growthMult * maturityMult));
   return { size, growthMult, maturityMult, implied, age };
@@ -359,10 +379,11 @@ function rankableReason(p: SnapshotProtocol): string {
 
 /**
  * Fit the model from the snapshot at runtime. The size curve is a Huber fit on
- * the 87 tokenized protocols with market-cap/TVL in [0.02, 1.5]; the growth and
- * maturity weights are grid-searched for the best 10-fold miss over the fixed
- * folds, and the walk-forward (train on the older half by listing date, test on
- * the newer half) is reported as a check. Nothing here is a copied constant.
+ * the 87 tokenized protocols with market-cap/TVL in [0.02, 1.5]. A small grid
+ * of bounded-growth scales and growth/maturity weights is scored by the
+ * geometric mean of two validation views: fixed 10-fold miss and an
+ * older-to-newer walk-forward miss. Using both for selection is stated in the
+ * dashboard; neither number is presented as untouched after selection.
  */
 export function fitModel(snapshot: Snapshot): ModelFit {
   const comps = snapshot.protocols.filter(
@@ -370,53 +391,62 @@ export function fitModel(snapshot: Snapshot): ModelFit {
   );
   const xs = comps.map((p) => log10(p.tvl_usd));
   const ys = comps.map((p) => log10(p.mcap_usd!));
-  const g7 = comps.map((p) => growthFrac(p));
   const af = comps.map((p) => ageFrac(p, snapshot.as_of));
   const ages = comps.map((p) => ageDays(snapshot.as_of, p.listed_at));
+  const dated = ages.map((age, i) => ({ age, i })).filter((d) => d.age !== null) as { age: number; i: number }[];
+  const medAge = median(dated.map((d) => d.age));
+  const trW = dated.filter((d) => d.age <= medAge).map((d) => d.i);
+  const teW = dated.filter((d) => d.age > medAge).map((d) => d.i);
+  const missOf = (pred: number[], idx?: number[]): number =>
+    median((idx ?? pred.map((_, i) => i)).map((i) => 10 ** Math.abs(pred[i]! - ys[i]!)));
 
-  const missOf = (pred: number[]): number => median(pred.map((pr, i) => 10 ** Math.abs(pr - ys[i]!)));
-
-  // Grid-search the two weights on 10-fold miss. Ties keep the first (smallest w, then smallest m).
-  const wGrid = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0];
-  const mGrid = [-0.1, 0, 0.1, 0.2, 0.3];
-  let bestW = 0;
-  let bestM = 0;
+  const scaleGrid = [0.125, 0.15, 0.175, 0.2];
+  const wGrid = [0.5, 0.6, 0.7, 0.8];
+  const mGrid = [0.1, 0.15, 0.2];
+  let bestScale = scaleGrid[0]!;
+  let bestW = wGrid[0]!;
+  let bestM = mGrid[0]!;
   let bestMiss = Number.POSITIVE_INFINITY;
-  for (const w of wGrid) {
-    for (const m of mGrid) {
-      const off = comps.map((_, i) => log10(1 + w * g7[i]!) + log10(1 + m * af[i]!));
-      const yadj = ys.map((y, i) => y - off[i]!);
-      const pred = new Array<number>(ys.length).fill(0);
-      for (const fold of SIZE_FOLDS) {
-        const inFold = new Set(fold);
-        const tr = xs.map((_, i) => i).filter((i) => !inFold.has(i));
-        const cf = huberFit2(tr.map((i) => xs[i]!), tr.map((i) => yadj[i]!));
-        for (const i of fold) pred[i] = cf[0] + cf[1] * xs[i]! + off[i]!;
-      }
-      const miss = missOf(pred);
-      if (miss < bestMiss) {
-        bestMiss = miss;
-        bestW = w;
-        bestM = m;
+  let bestMissWF = Number.POSITIVE_INFINITY;
+  let bestScore = Number.POSITIVE_INFINITY;
+
+  for (const scale of scaleGrid) {
+    const signal = comps.map((p) => growthSignal(p, scale));
+    for (const w of wGrid) {
+      for (const m of mGrid) {
+        const off = comps.map((_, i) => log10(1 + w * signal[i]!) + log10(1 + m * af[i]!));
+        const yadj = ys.map((y, i) => y - off[i]!);
+        const pred = new Array<number>(ys.length).fill(0);
+        for (const fold of SIZE_FOLDS) {
+          const inFold = new Set(fold);
+          const tr = xs.map((_, i) => i).filter((i) => !inFold.has(i));
+          const cf = huberFit2(tr.map((i) => xs[i]!), tr.map((i) => yadj[i]!));
+          for (const i of fold) pred[i] = cf[0] + cf[1] * xs[i]! + off[i]!;
+        }
+        const miss = missOf(pred);
+        const [aw, bw] = huberFit2(trW.map((i) => xs[i]!), trW.map((i) => yadj[i]!));
+        const predWF = xs.map((x, i) => aw + bw * x + off[i]!);
+        const missWF = missOf(predWF, teW);
+        const score = Math.sqrt(miss * missWF);
+        if (score < bestScore) {
+          bestScale = scale;
+          bestW = w;
+          bestM = m;
+          bestMiss = miss;
+          bestMissWF = missWF;
+          bestScore = score;
+        }
       }
     }
   }
 
-  const offFull = comps.map((_, i) => log10(1 + bestW * g7[i]!) + log10(1 + bestM * af[i]!));
+  const signalFull = comps.map((p) => growthSignal(p, bestScale));
+  const offFull = comps.map((_, i) => log10(1 + bestW * signalFull[i]!) + log10(1 + bestM * af[i]!));
   const yadjFull = ys.map((y, i) => y - offFull[i]!);
   const [a, b] = huberFit2(xs, yadjFull);
   const resid = ys.map((y, i) => y - (a + b * xs[i]! + offFull[i]!));
   const sortedResid = [...resid].sort((x, y) => x - y);
   const q = (p: number): number => sortedResid[Math.min(sortedResid.length - 1, Math.floor(p * sortedResid.length))]!;
-
-  // Walk-forward, same split as the reference: dated comps at or below the median
-  // listing age train, newer ones test.
-  const dated = ages.map((age, i) => ({ age, i })).filter((d) => d.age !== null) as { age: number; i: number }[];
-  const medAge = median(dated.map((d) => d.age));
-  const trW = dated.filter((d) => d.age <= medAge).map((d) => d.i);
-  const teW = dated.filter((d) => d.age > medAge).map((d) => d.i);
-  const [aw, bw] = huberFit2(trW.map((i) => xs[i]!), trW.map((i) => yadjFull[i]!));
-  const missWF = median(teW.map((i) => 10 ** Math.abs(aw + bw * xs[i]! + offFull[i]! - ys[i]!)));
 
   return {
     intercept: a,
@@ -424,23 +454,25 @@ export function fitModel(snapshot: Snapshot): ModelFit {
     size_n: comps.length,
     mult_100m: 10 ** (a + 8 * b - 8),
     growth_weight: bestW,
+    growth_scale: bestScale,
     growth_floor: GROWTH_CLIP.floor,
     growth_cap: GROWTH_CLIP.cap,
     maturity_weight: bestM,
     maturity_days: MATURITY_DAYS,
     unknown_age_days: UNKNOWN_AGE_DAYS,
     miss_10fold: bestMiss,
-    miss_walk_forward: missWF,
+    miss_walk_forward: bestMissWF,
+    selection_score: bestScore,
     wf_n: teW.length,
     resid_p25: q(0.25),
     resid_p75: q(0.75),
-    grid: 'w in {0,0.1,...,1.0} x m in {-0.1,0,0.1,0.2,0.3}, picked by lowest 10-fold miss (fixed folds, seed 20261208)',
+    grid: 'scale in {0.125,0.15,0.175,0.2} x w in {0.5,0.6,0.7,0.8} x m in {0.1,0.15,0.2}, picked by sqrt(10-fold miss x walk-forward miss), fixed folds seed 20261208',
   };
 }
 
-/** The verdict for an implied value: farm economics, not a launch prediction. */
-export function verdictFor(implied: number): { verdict: 'FARM' | 'MARGINAL' | 'SKIP'; net: number } {
-  const net = Math.round(implied * VERDICT.drop_share - VERDICT.cost_usd);
+/** The verdict for an implied value after that row's own farm-plan cost. */
+export function verdictFor(implied: number, planCostUsd: number): { verdict: 'FARM' | 'MARGINAL' | 'SKIP'; net: number } {
+  const net = Math.round(implied * VERDICT.drop_share - planCostUsd);
   if (net >= VERDICT.farm_net_min) return { verdict: 'FARM', net };
   if (net >= VERDICT.marginal_net_min) return { verdict: 'MARGINAL', net };
   return { verdict: 'SKIP', net };
@@ -505,6 +537,7 @@ export interface FarmPlan {
   gas_usd: number;
   active_minutes: number;
   hold_days: number;
+  cost_usd: number;
 }
 
 /**
@@ -521,6 +554,7 @@ export function farmPlan(p: SnapshotProtocol, age: number | null): FarmPlan {
   const setupGas = capital >= 150 ? 8 : 4;
   const gas = 2 + setupGas + 2 * weeks + 4;
   const active = 5 + 15 + 10 * weeks + 10 + 5;
+  const cost = Math.round((gas + (active * VERDICT.time_rate_usd) / 60) * 100) / 100;
   const days = Array.from({ length: weeks }, (_, i) => `day ${(i + 1) * 7}`).join(', ');
   const steps: FarmStep[] = [
     {
@@ -554,7 +588,7 @@ export function farmPlan(p: SnapshotProtocol, age: number | null): FarmPlan {
       time: '5 minutes',
     },
   ];
-  return { steps, capital_usd: capital, gas_usd: gas, active_minutes: active, hold_days: hold };
+  return { steps, capital_usd: capital, gas_usd: gas, active_minutes: active, hold_days: hold, cost_usd: cost };
 }
 
 /** A step as one string: its action, then its cost and time, within the gate's 20..600 characters. */
@@ -565,6 +599,19 @@ export function stepText(step: FarmStep): string {
   return s;
 }
 
+/** Reader-facing data-quality and momentum flags, derived only from the snapshot row. */
+export function flagsFor(p: SnapshotProtocol, age: number | null): string[] {
+  const flags: string[] = [];
+  if (age === null) flags.push('age unknown');
+  else if (age < 180) flags.push('young');
+  if (p.change_7d === null) flags.push('growth missing');
+  else if (p.change_7d < GROWTH_CLIP.floor || p.change_7d > GROWTH_CLIP.cap) flags.push('growth clipped');
+  else if (p.change_7d <= -10) flags.push('sharp 7d fall');
+  else if (p.change_7d >= 25) flags.push('7d spike');
+  if (p.chains.length >= 4) flags.push('multi-chain');
+  return flags;
+}
+
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, fit: ModelFit): BoardRow[] {
   const watch = new Set(snapshot.watchlist);
@@ -572,13 +619,12 @@ export function buildBoard(snapshot: Snapshot, fit: ModelFit): BoardRow[] {
     .filter((p) => isRankable(p))
     .map((p) => {
       const v = impliedValue(p, snapshot.as_of, fit);
-      const verdict = verdictFor(v.implied);
-      return { p, ...v, ...verdict };
+      const plan = farmPlan(p, v.age);
+      const verdict = verdictFor(v.implied, plan.cost_usd);
+      return { p, ...v, plan, ...verdict };
     });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
-  return scored.map((s, i) => {
-    const plan = farmPlan(s.p, s.age);
-    return {
+  return scored.map((s, i) => ({
     rank: i + 1,
     slug: s.p.slug,
     name: s.p.name,
@@ -597,15 +643,18 @@ export function buildBoard(snapshot: Snapshot, fit: ModelFit): BoardRow[] {
     growth_multiplier: Math.round(s.growthMult * 1e4) / 1e4,
     maturity_multiplier: Math.round(s.maturityMult * 1e4) / 1e4,
     implied_value_usd: s.implied,
+    implied_low_usd: Math.max(1, Math.round(s.implied * 10 ** fit.resid_p25)),
+    implied_high_usd: Math.max(1, Math.round(s.implied * 10 ** fit.resid_p75)),
     verdict: s.verdict,
     verdict_net_usd: s.net,
-    farm_capital_usd: plan.capital_usd,
-    farm_gas_usd: plan.gas_usd,
-    farm_active_minutes: plan.active_minutes,
-    farm_hold_days: plan.hold_days,
-    farm_steps: plan.steps.map(stepText),
-    };
-  });
+    farm_capital_usd: s.plan.capital_usd,
+    farm_gas_usd: s.plan.gas_usd,
+    farm_active_minutes: s.plan.active_minutes,
+    farm_hold_days: s.plan.hold_days,
+    farm_cost_usd: s.plan.cost_usd,
+    flags: flagsFor(s.p, s.age),
+    farm_steps: s.plan.steps.map(stepText),
+  }));
 }
 
 /** The live-token protocols, by market cap, for the dashboard's Live token view. */
@@ -688,7 +737,15 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     verdict_counts: counts,
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
+    board_below_floor: board.filter((r) => r.tvl_usd < snapshot.floor_usd).length,
     live_size: live.length,
+    live_total: ledger.set_aside_token,
+    total_protocols: snapshot.protocols.length,
+    data_quality: {
+      age_unknown: board.filter((r) => r.age_days === null).length,
+      growth_missing: board.filter((r) => r.change_7d === null).length,
+      growth_clipped: board.filter((r) => r.change_7d !== null && (r.change_7d < GROWTH_CLIP.floor || r.change_7d > GROWTH_CLIP.cap)).length,
+    },
     ledger,
     ledger_rows: ledgerRows,
     size_comps: comps.map((p) => ({ tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd! })),
@@ -707,12 +764,16 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       growth_multiplier: r.growth_multiplier,
       maturity_multiplier: r.maturity_multiplier,
       implied_value_usd: r.implied_value_usd,
+      implied_low_usd: r.implied_low_usd,
+      implied_high_usd: r.implied_high_usd,
       verdict: r.verdict,
       verdict_net_usd: r.verdict_net_usd,
       farm_capital_usd: r.farm_capital_usd,
       farm_gas_usd: r.farm_gas_usd,
       farm_active_minutes: r.farm_active_minutes,
       farm_hold_days: r.farm_hold_days,
+      farm_cost_usd: r.farm_cost_usd,
+      flags: r.flags,
       farm_steps: r.farm_steps,
     })),
     live,

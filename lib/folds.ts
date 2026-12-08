@@ -1,4 +1,4 @@
-// Token Radar v4 — fixed 10-fold indices for the size curve.
+// Token Radar v6 — fixed 10-fold indices for the size curve.
 //
 // Generated from the fixed protocol: numpy default_rng(20261208), shuffle,
 // array_split(10). Indices are into the 87 ratio-filtered size-curve comps
