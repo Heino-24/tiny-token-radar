@@ -1,9 +1,9 @@
-// Token Radar v3 — a size-only value model, fitted from the sealed snapshot at runtime.
+// Token Radar v4 — a size-only value model, fitted from the sealed snapshot at runtime.
 //
 // What this radar claims: for each pre-token protocol, the token value its own
 // record implies — the fitted market value of a protocol that size, growing that
 // fast, running that long with no token. It does NOT predict whether or when a
-// token is issued: the bounty says so outright, and no odds appear anywhere in
+// token is issued: the bounty says so outright, and no launch prediction appears anywhere in
 // this file. The implied value is one number per row:
 //
 //   implied = fittedSize(TVL) x growth(7-day change) x maturity(age with no token)
@@ -72,7 +72,7 @@ export interface ModelFit {
 }
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-v3-size';
+export const MODEL_VERSION = 'radar-v4-size';
 
 /** A farm step: the action, what it costs, and how long it takes. */
 export interface FarmStep {
@@ -103,6 +103,10 @@ export interface BoardRow {
   implied_value_usd: number;
   verdict: 'FARM' | 'MARGINAL' | 'SKIP';
   verdict_net_usd: number;
+  farm_capital_usd: number;
+  farm_gas_usd: number;
+  farm_active_minutes: number;
+  farm_hold_days: number;
   farm_steps: string[];
 }
 
@@ -124,6 +128,10 @@ export interface RadarRow {
   implied_value_usd: number;
   verdict: 'FARM' | 'MARGINAL' | 'SKIP';
   verdict_net_usd: number;
+  farm_capital_usd: number;
+  farm_gas_usd: number;
+  farm_active_minutes: number;
+  farm_hold_days: number;
   farm_steps: string[];
 }
 
@@ -476,47 +484,77 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
   return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
 }
 
+/** The weekly follow-up action for a category: real use, no extra capital required. */
+function weeklyFor(p: SnapshotProtocol): string {
+  const c = (p.category ?? '').toLowerCase();
+  if (c.includes('curator') || c.includes('allocator') || c.includes('yield')) return 'check the vault allocation, claim and re-deposit any rewards, and vote or delegate if the app offers it';
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return 'check the position health, claim and re-deposit any rewards, and make one small repay-and-reborrow or top-up from rewards';
+  if (c.includes('dex') || c.includes('liquidity')) return 'claim and re-deposit any pool fees or rewards, and make one small swap through the pool';
+  if (c.includes('perpetual') || c.includes('derivative') || c.includes('basis')) return 'check margin health, keep the hedge balanced, and close and reopen the small position once';
+  if (c.includes('prediction')) return 'settle finished markets and take one new small market position from the proceeds';
+  if (c.includes('staking') || c.includes('restak')) return 'claim and re-stake any rewards and check the receipt token still tracks the stake';
+  if (c.includes('rwa') || c.includes('stable')) return 'check the yield or peg, claim and re-deposit any rewards, and keep the balance working';
+  if (c.includes('bridge')) return 'bridge a small amount back or onward and put it to work again in the app';
+  return 'claim and re-deposit any rewards, vote or delegate if the app offers it, and make one small real transaction';
+}
+
+/** A farm plan with its totals: capital tied up, estimated gas, active minutes, and hold. */
+export interface FarmPlan {
+  steps: FarmStep[];
+  capital_usd: number;
+  gas_usd: number;
+  active_minutes: number;
+  hold_days: number;
+}
+
 /**
- * A protocol's farm plan: six steps, each an action with a cost and a time. The plan is derived from
- * the protocol's own record (category, chains, TVL, age), never from a hand-written list of names.
+ * A protocol's farm plan: six steps, each an action with a cost and a time, plus the plan's
+ * totals. Derived from the protocol's own record (category, chains, TVL, age), never from a
+ * hand-written list of names. Gas: $2 to fund, setup, $2 per weekly action, $4 to claim,
+ * revoke approvals and withdraw. Active time: 5 + 15 + 10 per week + 10 + 5 minutes.
  */
-export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
+export function farmPlan(p: SnapshotProtocol, age: number | null): FarmPlan {
   const chain = chainOf(p);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
-  const action = actionFor(p, capital, chain);
-  return [
+  const weeks = Math.floor(hold / 7);
+  const setupGas = capital >= 150 ? 8 : 4;
+  const gas = 2 + setupGas + 2 * weeks + 4;
+  const active = 5 + 15 + 10 * weeks + 10 + 5;
+  const days = Array.from({ length: weeks }, (_, i) => `day ${(i + 1) * 7}`).join(', ');
+  const steps: FarmStep[] = [
     {
-      text: `Set aside a wallet you use only for this farm, funded with the farming amount and nothing else, and store its recovery phrase offline.`,
+      text: `Set aside a wallet you use only for this farm on ${chain}, fund it with $${capital + gas} ($${capital} of capital plus a $${gas} gas budget) and nothing else, and store its recovery phrase offline.`,
       cost: 'about $2 of gas to fund it',
       time: '5 minutes',
     },
     {
-      text: action,
-      cost: `$${capital} of capital and about $${capital >= 150 ? 8 : 4} of gas`,
+      text: `${actionFor(p, capital, chain)} Record the position size, the entry date and the transaction hash in your log.`,
+      cost: `$${capital} of capital and about $${setupGas} of gas`,
       time: '15 minutes to set up',
     },
     {
-      text: `Return once a week and do one real action — a deposit, a borrow, a swap, or a vote — so the wallet shows steady use.`,
-      cost: 'about $2 of gas a week',
-      time: '10 minutes a week',
+      text: `Return on ${days} and ${weeklyFor(p)}, so the wallet shows steady use across ${weeks} weekly actions.`,
+      cost: `about $2 of gas a week, $${2 * weeks} in all`,
+      time: `10 minutes a week, ${10 * weeks} minutes in all`,
     },
     {
-      text: `Keep the position open at least ${hold} days so it spans more than one rewards snapshot.`,
+      text: `Keep the position open at least ${hold} days so it spans more than one rewards snapshot; at day ${Math.floor(hold / 2)} check the position value and exit early only if the protocol is paused or the position is impaired.`,
       cost: `the $${capital} stays in the position`,
-      time: `${hold} days`,
+      time: `${hold} days, one 5-minute mid-hold check included above`,
     },
     {
-      text: `When you are done, check the protocol's own rewards page and claim only through the link it publishes — never through a link someone sends you.`,
-      cost: 'no fee to check',
+      text: `When you are done, check ${p.name}'s own rewards page and claim only through the link it publishes — never through a link someone sends you — then revoke token approvals and withdraw the capital.`,
+      cost: 'about $4 of gas to claim, revoke and withdraw',
       time: '10 minutes',
     },
     {
-      text: `Log the wallet, the dates, and every transaction, so you can repeat the farm or unwind it cleanly.`,
+      text: `Close the log with the wallet, dates, transactions and totals — $${capital} tied up, about $${gas} of gas, ${active} active minutes over ${hold} days — so you can repeat the farm or unwind it cleanly.`,
       cost: 'nothing but the log',
       time: '5 minutes',
     },
   ];
+  return { steps, capital_usd: capital, gas_usd: gas, active_minutes: active, hold_days: hold };
 }
 
 /** A step as one string: its action, then its cost and time, within the gate's 20..600 characters. */
@@ -538,7 +576,9 @@ export function buildBoard(snapshot: Snapshot, fit: ModelFit): BoardRow[] {
       return { p, ...v, ...verdict };
     });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
-  return scored.map((s, i) => ({
+  return scored.map((s, i) => {
+    const plan = farmPlan(s.p, s.age);
+    return {
     rank: i + 1,
     slug: s.p.slug,
     name: s.p.name,
@@ -559,8 +599,13 @@ export function buildBoard(snapshot: Snapshot, fit: ModelFit): BoardRow[] {
     implied_value_usd: s.implied,
     verdict: s.verdict,
     verdict_net_usd: s.net,
-    farm_steps: farmSteps(s.p, s.age).map(stepText),
-  }));
+    farm_capital_usd: plan.capital_usd,
+    farm_gas_usd: plan.gas_usd,
+    farm_active_minutes: plan.active_minutes,
+    farm_hold_days: plan.hold_days,
+    farm_steps: plan.steps.map(stepText),
+    };
+  });
 }
 
 /** The live-token protocols, by market cap, for the dashboard's Live token view. */
@@ -664,6 +709,10 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       implied_value_usd: r.implied_value_usd,
       verdict: r.verdict,
       verdict_net_usd: r.verdict_net_usd,
+      farm_capital_usd: r.farm_capital_usd,
+      farm_gas_usd: r.farm_gas_usd,
+      farm_active_minutes: r.farm_active_minutes,
+      farm_hold_days: r.farm_hold_days,
       farm_steps: r.farm_steps,
     })),
     live,

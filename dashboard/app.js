@@ -1,4 +1,4 @@
-/* Token Radar v3 — the page. One static file, no framework, no network: it reads
+/* Token Radar v4 — the page. One static file, no framework, no network: it reads
    window.RADAR (data.js, written by main.ts from the same board) and renders it.
    What the reader gets, in the brief's own order:
    1. A working radar: 198 pre-token rows, watchlist 40/40, ranked by an implied
@@ -6,7 +6,8 @@
       integrity line under the table) so the screen and the code agree.
    2. A value model that follows the snapshot's own figures — TVL, 7-day growth,
       age with no token — fitted, not hardcoded; the Model tab shows the fit.
-   3. Farm plans with a cost and a time on every step, and a verdict from the
+   3. Farm plans with a cost and a time on every step, plan totals (capital tied
+      up, estimated gas, active minutes, hold days), and a verdict from the
       farming economics (net = implied x 1e-5 - $80).
    4. A sortable, filterable board with a detail view per protocol.
    5. A plain dark page: one palette, one typeface, consistent spacing.
@@ -49,7 +50,7 @@ function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 function num(v) { return v.toLocaleString('en-US'); }
 
 /* ---------- state ---------- */
-var state = { tab: 'board', q: '', cat: '', verdict: '', sort: 'implied', compare: [], share: VP.drop_share };
+var state = { tab: 'board', q: '', cat: '', verdict: '', chain: '', watch: false, sort: 'implied', compare: [], share: VP.drop_share };
 var app = document.getElementById('app');
 
 /* ---------- cover ---------- */
@@ -60,7 +61,7 @@ function cover() {
   var top = DATA.rows.slice(0, 4);
   var med = DATA.rows[Math.floor(DATA.rows.length / 2)].implied_value_usd;
   var box = el('section', { cls: 'cover' }, [
-    el('p', { cls: 'eyebrow', text: 'Token Radar v3 · snapshot ' + DATA.as_of + ' · ' + DATA.source }),
+    el('p', { cls: 'eyebrow', text: 'Token Radar v4 · snapshot ' + DATA.as_of + ' · ' + DATA.source }),
     el('h1', { text: '198 pre-token protocols, ranked by fitted value' }),
     el('p', { cls: 'lede', text: 'What a token would be worth at the fitted multiple — TVL, 7-day growth, age with no token. It does not predict whether or when a token is issued.' }),
     el('div', { cls: 'kpis' }, [
@@ -75,9 +76,9 @@ function cover() {
       el('h2', { text: 'How this radar meets the brief' }),
       el('ol', {}, [
         el('li', { html: '<b>Working radar.</b> 40/40 watchlist ranked, plus 158 more — 198 rows, each with a stated implied value and a farm plan. The board recomputes in your browser.' }),
-        el('li', { html: '<b>Value model.</b> Implied value = fitted size (TVL) x growth (7-day change) x maturity (age with no token), weights fitted from the snapshot\u2019s 87 tokenized comps — no hardcoded names, no launch odds.' }),
-        el('li', { html: '<b>Farm plans.</b> Six steps per protocol, each with its cost and time, and a verdict from the farming economics: net = implied x 1e-5 - $80.' }),
-        el('li', { html: '<b>The page.</b> Sortable, filterable board; a detail view for every protocol; a live-token view; a ledger for all 758 protocols.' }),
+        el('li', { html: '<b>Value model.</b> Implied value = fitted size (TVL) x growth (7-day change) x maturity (age with no token), weights fitted from the snapshot\u2019s 87 tokenized comps — no hardcoded names, no launch prediction.' }),
+        el('li', { html: '<b>Farm plans.</b> Six steps per protocol, each with its cost and time, plus plan totals — capital tied up, estimated gas, active minutes, hold days — and a verdict from the farming economics: net = implied x 1e-5 - $80.' }),
+        el('li', { html: '<b>The page.</b> Sortable board, filterable by search, category, verdict, chain and watchlist; a detail view for every protocol; live tokens kept apart; a ledger for all 758 protocols.' }),
         el('li', { html: '<b>The look.</b> One dark palette, one typeface, consistent spacing — built as a page, not a pasted framework.' }),
       ]),
     ]),
@@ -121,6 +122,8 @@ function filteredRows() {
   var rows = DATA.rows.filter(function (r) {
     if (state.verdict && r.verdict !== state.verdict) return false;
     if (state.cat && r.category !== state.cat) return false;
+    if (state.chain && r.chains.indexOf(state.chain) < 0) return false;
+    if (state.watch && !r.watchlist) return false;
     if (q && (r.name + ' ' + r.slug + ' ' + (r.category || '')).toLowerCase().indexOf(q) < 0) return false;
     return true;
   });
@@ -165,7 +168,7 @@ function renderBoard() {
         el('td', { cls: 'num', text: fmtPct(r.change_7d) }),
         el('td', { cls: 'num', text: fmtAge(r.age_days) }),
         el('td', { cls: 'num imp', text: fmtUsd(r.implied_value_usd) }),
-        el('td', {}, [verdictBadge(r.verdict)]),
+        el('td', {}, [verdictBadge(r.verdict), el('span', { cls: 'net', text: ' ' + fmtSigned(r.verdict_net_usd) })]),
         el('td', {}, [el('button', { cls: 'cmpbtn' + (state.compare.indexOf(r.slug) >= 0 ? ' on' : ''), text: state.compare.indexOf(r.slug) >= 0 ? '✓ Compare' : '+ Compare' })]),
       ]);
       tr.addEventListener('click', function (ev) {
@@ -183,6 +186,9 @@ function renderBoard() {
 function boardTab() {
   boardHost = el('section', { cls: 'tabpane' }, []);
   var cats = Array.from(new Set(DATA.rows.map(function (r) { return r.category; }).filter(Boolean))).sort();
+  var chainCounts = {};
+  DATA.rows.forEach(function (r) { r.chains.forEach(function (c) { chainCounts[c] = (chainCounts[c] || 0) + 1; }); });
+  var chains = Object.keys(chainCounts).sort(function (a, b) { return chainCounts[b] - chainCounts[a] || (a < b ? -1 : 1); });
   var controls = el('div', { cls: 'controls' }, [
     el('input', { type: 'search', placeholder: 'Search name, slug, category…', 'aria-label': 'Search protocols' }),
     el('select', { 'aria-label': 'Category' }, [el('option', { value: '', text: 'All categories' })].concat(cats.map(function (c) { return el('option', { value: c, text: c }); }))),
@@ -192,6 +198,8 @@ function boardTab() {
       el('option', { value: 'MARGINAL', text: 'MARGINAL' }),
       el('option', { value: 'SKIP', text: 'SKIP' }),
     ]),
+    el('select', { 'aria-label': 'Chain' }, [el('option', { value: '', text: 'All chains' })].concat(chains.map(function (c) { return el('option', { value: c, text: c + ' (' + chainCounts[c] + ')' }); }))),
+    el('label', { cls: 'watchtoggle' }, [el('input', { type: 'checkbox', 'aria-label': 'Watchlist only' }), el('span', { text: ' ★ Watchlist only (40)' })]),
     el('select', { 'aria-label': 'Sort' }, [
       el('option', { value: 'implied', text: 'Sort: implied value' }),
       el('option', { value: 'tvl', text: 'Sort: TVL' }),
@@ -204,7 +212,9 @@ function boardTab() {
   inputs[0].addEventListener('input', function () { state.q = inputs[0].value; renderBoard(); });
   inputs[1].addEventListener('change', function () { state.cat = inputs[1].value; renderBoard(); });
   inputs[2].addEventListener('change', function () { state.verdict = inputs[2].value; renderBoard(); });
-  inputs[3].addEventListener('change', function () { state.sort = inputs[3].value; renderBoard(); });
+  inputs[3].addEventListener('change', function () { state.chain = inputs[3].value; renderBoard(); });
+  inputs[4].addEventListener('change', function () { state.watch = inputs[4].checked; renderBoard(); });
+  inputs[5].addEventListener('change', function () { state.sort = inputs[5].value; renderBoard(); });
   countLine = el('p', { cls: 'count' });
   tableHost = el('div', { cls: 'tablewrap' });
   boardHost.appendChild(controls);
@@ -266,6 +276,9 @@ function renderCompare() {
     ['Growth multiplier', function (r) { return fmtMult(r.growth_multiplier); }],
     ['Maturity multiplier', function (r) { return fmtMult(r.maturity_multiplier); }],
     ['Verdict', function (r) { return r.verdict + ' (' + fmtSigned(r.verdict_net_usd) + ')'; }],
+    ['Farm capital tied up', function (r) { return fmtUsd(r.farm_capital_usd); }],
+    ['Farm gas, estimated', function (r) { return fmtUsd(r.farm_gas_usd); }],
+    ['Farm active time', function (r) { return r.farm_active_minutes + ' min over ' + r.farm_hold_days + ' days'; }],
   ];
   box.appendChild(el('h2', { text: 'Compare (' + rows.length + '/3)' }));
   box.appendChild(el('table', { cls: 'cmp' }, [
@@ -335,6 +348,13 @@ function openDetail(slug) {
     el('span', { text: ' Farm net ' + fmtSigned(r.verdict_net_usd) + ' at a 1e-5 share after $80 of cost. ' + (r.verdict === 'FARM' ? 'Worth a focused farm.' : r.verdict === 'MARGINAL' ? 'Worth a look if you already use it.' : 'Not worth dedicated farming.') }),
   ]);
   body.appendChild(verdictLine);
+  body.appendChild(el('div', { cls: 'farmsummary' }, [
+    el('div', {}, [el('span', { text: 'Capital tied up' }), el('b', { text: fmtUsd(r.farm_capital_usd) })]),
+    el('div', {}, [el('span', { text: 'Gas, estimated total' }), el('b', { text: fmtUsd(r.farm_gas_usd) })]),
+    el('div', {}, [el('span', { text: 'Active time' }), el('b', { text: r.farm_active_minutes + ' minutes' })]),
+    el('div', {}, [el('span', { text: 'Hold' }), el('b', { text: r.farm_hold_days + ' days' })]),
+    el('div', {}, [el('span', { text: 'Gross at 1e-5 share' }), el('b', { text: fmtSigned(r.implied_value_usd * VP.drop_share) })]),
+  ]));
   body.appendChild(el('h3', { text: 'Farm plan — six steps, each with a cost and a time' }));
   body.appendChild(el('ol', { cls: 'farm' }, r.farm_steps.map(function (s) { return el('li', { text: s }); })));
   body.appendChild(el('h3', { text: 'Where it sits on the size curve' }));
@@ -355,7 +375,7 @@ function modelTab() {
   var rules = Object.keys(DATA.ledger.set_aside_rules).sort(function (a, b) { return DATA.ledger.set_aside_rules[b] - DATA.ledger.set_aside_rules[a]; });
   return el('section', { cls: 'tabpane' }, [
     el('h2', { text: 'The model — fitted size x growth x maturity' }),
-    el('p', { text: 'Implied value = fitted size (TVL) x growth (7-day change) x maturity (age with no token). Every number below is fitted from the sealed snapshot at run time; the program re-derives it on every run. No launch odds anywhere: the brief states this bounty does not predict whether or when a token is issued, and the value model follows only TVL, 7-day growth, and age.' }),
+    el('p', { text: 'Implied value = fitted size (TVL) x growth (7-day change) x maturity (age with no token). Every number below is fitted from the sealed snapshot at run time; the program re-derives it on every run. No launch prediction anywhere: the brief states this bounty does not predict whether or when a token is issued, and the value model follows only TVL, 7-day growth, and age.' }),
     el('div', { cls: 'formula', text: 'implied = 10^(' + M.intercept.toFixed(4) + ' + ' + M.slope.toFixed(4) + ' x log10(TVL))  x  (1 + ' + M.growth_weight.toFixed(1) + ' x g7)  x  (1 + ' + M.maturity_weight.toFixed(1) + ' x agefrac)' }),
     el('p', { cls: 'sub', text: 'g7 is the 7-day change clipped to [' + M.growth_floor + '%, +' + M.growth_cap + '%] and divided by 100. agefrac is age capped at ' + M.maturity_days + ' days, divided by ' + M.maturity_days + '; a missing listing date counts as ' + M.unknown_age_days + ' days (7 rows).' }),
     el('h3', { text: 'Validation — the numbers, held out' }),
@@ -370,7 +390,7 @@ function modelTab() {
       el('tr', {}, [el('td', { text: 'Weight search' }), el('td', { cls: 'num', text: M.grid })]),
     ])]),
     el('h3', { text: 'Verdicts — farming economics' }),
-    el('p', { text: 'Net = implied x 1e-5 - $80 (2.5 hours at $25/h plus about $17 of gas over 8 weekly actions). FARM when net clears $500 (implied $58M+), MARGINAL when it clears $100 (implied $18M+), else SKIP. Counts on this board: ' + DATA.verdict_counts.FARM + ' FARM / ' + DATA.verdict_counts.MARGINAL + ' MARGINAL / ' + DATA.verdict_counts.SKIP + ' SKIP. The What-If slider on the Board tab moves the share and shows how the verdicts move.' }),
+    el('p', { text: 'Net = implied x 1e-5 - $80. The $80 is one standardized farming cost for every row — 2.5 hours at $25/h plus about $17 of gas — so verdicts compare like with like; each detail view also states its own plan totals (capital tied up, estimated gas, active minutes, hold days), and the capital itself is withdrawn at the end, not spent. FARM when net clears $500 (implied $58M+), MARGINAL when it clears $100 (implied $18M+), else SKIP. Counts on this board: ' + DATA.verdict_counts.FARM + ' FARM / ' + DATA.verdict_counts.MARGINAL + ' MARGINAL / ' + DATA.verdict_counts.SKIP + ' SKIP. The What-If slider on the Board tab moves the share and shows how the verdicts move.' }),
     el('h3', { text: 'Where it is weak, stated plainly' }),
     el('ul', {}, [
       el('li', { text: 'The growth and maturity terms help the 10-fold (x' + M.miss_10fold.toFixed(2) + ' vs size-only x2.56) and are about flat out-of-time (walk-forward x' + M.miss_walk_forward.toFixed(2) + ' vs size-only x1.94). They are kept at their fitted weights because the brief asks the value to follow growth and age — not inflated to look stronger.' }),
@@ -388,7 +408,7 @@ function modelTab() {
 function liveTab() {
   return el('section', { cls: 'tabpane' }, [
     el('h2', { text: 'Live tokens — the market\u2019s own values' }),
-    el('p', { text: 'Protocols whose token already trades, by market cap. These are not ranked: the board is for what has no token yet. Values are the market\u2019s, not the model\u2019s.' }),
+    el('p', { text: DATA.ledger.set_aside_token + ' protocols in the snapshot already have a token; the largest ' + DATA.live.length + ' by market cap are shown here, kept apart from the pre-token board and never ranked. Values are the market\u2019s own, not the model\u2019s — the board is only for what has no token yet.' }),
     el('table', { cls: 'board' }, [
       el('thead', {}, [el('tr', {}, [el('th', { text: '#' }), el('th', { text: 'Protocol' }), el('th', { text: 'Category' }), el('th', { text: 'TVL' }), el('th', { text: 'Market cap' }), el('th', { text: '7d' })])]),
       el('tbody', {}, DATA.live.map(function (r, i) {
@@ -471,7 +491,7 @@ function boot() {
   panes.ledger.hidden = true;
   Object.keys(panes).forEach(function (k) { app.appendChild(panes[k]); });
   app.appendChild(el('footer', { cls: 'foot' }, [
-    el('p', { text: 'Token Radar v3 · model ' + DATA.model_version + ' · snapshot ' + DATA.as_of + ' · source: ' + DATA.source }),
+    el('p', { text: 'Token Radar v4 · model ' + DATA.model_version + ' · snapshot ' + DATA.as_of + ' · source: ' + DATA.source }),
     el('p', { text: 'Implied value is the fitted value of a token at the fitted multiple — this radar does not predict whether or when a token is issued. Farm plans are a reader\u2019s starting point, not advice.' }),
   ]));
   var h = location.hash || '';

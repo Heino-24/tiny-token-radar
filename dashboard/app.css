@@ -1,4 +1,4 @@
-/* Token Radar v3 — dark theme. One palette, one typeface, consistent spacing. */
+/* Token Radar v4 — dark theme. One palette, one typeface, consistent spacing. */
 :root {
   --bg: #0d1117; --panel: #161b22; --panel2: #1c2330; --line: #2a3342;
   --text: #e6edf3; --muted: #9aa7b4; --faint: #6b7a89;
@@ -43,8 +43,15 @@ a { color: var(--accent2); }
 .tabbtn.on { background: var(--panel); border-color: var(--line); color: var(--text); }
 .tabpane { background: var(--panel); border: 1px solid var(--line); border-top: none; border-radius: 0 0 8px 8px; padding: 16px; }
 .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-.controls input[type="search"] { flex: 1 1 260px; }
+.controls input[type="search"] { flex: 1 1 170px; min-width: 150px; }
+.controls select { max-width: 185px; }
 .controls input, .controls select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font: inherit; padding: 7px 10px; }
+.watchtoggle { display: inline-flex; align-items: center; gap: 2px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; color: var(--muted); padding: 7px 10px; cursor: pointer; white-space: nowrap; }
+.net { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.farmsummary { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 12px 0 4px; }
+.farmsummary div { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.farmsummary span { display: block; color: var(--muted); font-size: 11.5px; }
+.farmsummary b { display: block; font-size: 16px; margin-top: 1px; }
 .count { color: var(--muted); font-size: 12.5px; margin: 0 0 6px; }
 .tablewrap { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-size: 13.5px; }

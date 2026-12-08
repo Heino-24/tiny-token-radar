@@ -1,4 +1,4 @@
-// Token Radar v3 — entry point (Node 22, standard library only).
+// Token Radar v4 — entry point (Node 22, standard library only).
 //
 // Reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>),
 // scores every pre-token protocol with the size-only model in lib/model.ts,
@@ -87,7 +87,7 @@ function copyFiles(from: string, to: string): string[] {
 copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
 const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
 if (shots.length < 3) {
-  process.stderr.write(`token radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 3, the board, a detail view and a filtered view\n`);
+  process.stderr.write(`token radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in the board, a detail view, a filtered view and the model\n`);
   process.exit(1);
 }
 for (const name of shots) {
@@ -102,9 +102,9 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEX
 
 const top = board.slice(0, 4).map((r) => `${r.slug} $${r.implied_value_usd.toLocaleString('en-US')}`).join(', ');
 process.stdout.write(
-  `token radar v3: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.board_size - radar.watchlist_size} early, ${radar.live_size} live set aside)\n` +
-    `token radar v3: size curve ${radar.model.size_n} comps, intercept ${radar.model.intercept.toFixed(4)}, slope ${radar.model.slope.toFixed(4)}, ` +
+  `token radar v4: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.board_size - radar.watchlist_size} early, ${radar.live_size} live set aside)\n` +
+    `token radar v4: size curve ${radar.model.size_n} comps, intercept ${radar.model.intercept.toFixed(4)}, slope ${radar.model.slope.toFixed(4)}, ` +
     `growth w=${radar.model.growth_weight}, maturity m=${radar.model.maturity_weight}, miss 10-fold x${radar.model.miss_10fold.toFixed(2)}, walk-forward x${radar.model.miss_walk_forward.toFixed(2)}\n` +
-    `token radar v3: verdicts FARM ${radar.verdict_counts.FARM} / MARGINAL ${radar.verdict_counts.MARGINAL} / SKIP ${radar.verdict_counts.SKIP}; top 4: ${top}\n` +
-    `token radar v3: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
+    `token radar v4: verdicts FARM ${radar.verdict_counts.FARM} / MARGINAL ${radar.verdict_counts.MARGINAL} / SKIP ${radar.verdict_counts.SKIP}; top 4: ${top}\n` +
+    `token radar v4: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
