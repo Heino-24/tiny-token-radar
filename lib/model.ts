@@ -1,4 +1,4 @@
-// Token Radar v6 — a bounded size, growth and maturity value model, fitted from the sealed snapshot at runtime.
+// Token Radar v7 — a bounded size, growth and maturity value model, fitted from the sealed snapshot at runtime.
 //
 // What this radar claims: for each pre-token protocol, the token value its own
 // record implies — the fitted market value of a protocol that size, growing that
@@ -75,7 +75,7 @@ export interface ModelFit {
 }
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-v6-bounded';
+export const MODEL_VERSION = 'radar-v7-actionable';
 
 /** A farm step: the action, what it costs, and how long it takes. */
 export interface FarmStep {
@@ -108,6 +108,12 @@ export interface BoardRow {
   implied_high_usd: number;
   verdict: 'FARM' | 'MARGINAL' | 'SKIP';
   verdict_net_usd: number;
+  verdict_net_low_usd: number;
+  verdict_net_high_usd: number;
+  farm_breakeven_share: number;
+  evidence_grade: 'A' | 'B' | 'C';
+  farm_chain: string;
+  farm_tx_count: number;
   farm_capital_usd: number;
   farm_gas_usd: number;
   farm_active_minutes: number;
@@ -137,6 +143,12 @@ export interface RadarRow {
   implied_high_usd: number;
   verdict: 'FARM' | 'MARGINAL' | 'SKIP';
   verdict_net_usd: number;
+  verdict_net_low_usd: number;
+  verdict_net_high_usd: number;
+  farm_breakeven_share: number;
+  evidence_grade: 'A' | 'B' | 'C';
+  farm_chain: string;
+  farm_tx_count: number;
   farm_capital_usd: number;
   farm_gas_usd: number;
   farm_active_minutes: number;
@@ -180,7 +192,7 @@ export interface RadarData {
   live_size: number;
   live_total: number;
   total_protocols: number;
-  data_quality: { age_unknown: number; growth_missing: number; growth_clipped: number };
+  data_quality: { age_unknown: number; growth_missing: number; growth_clipped: number; evidence_a: number; evidence_b: number; evidence_c: number };
   ledger: { ranked: number; set_aside: number; set_aside_token: number; set_aside_rules: Record<string, number> };
   ledger_rows: LedgerEntry[];
   size_comps: { tvl_usd: number; mcap_usd: number }[];
@@ -480,18 +492,20 @@ export function verdictFor(implied: number, planCostUsd: number): { verdict: 'FA
 
 /** How much capital one farm position needs, from the protocol's own TVL. */
 function capitalFor(p: SnapshotProtocol): number {
-  if (p.tvl_usd >= 5_000_000_000) return 250;
-  if (p.tvl_usd >= 1_000_000_000) return 150;
+  if (p.tvl_usd >= 2_000_000_000) return 250;
+  if (p.tvl_usd >= 1_000_000_000) return 200;
+  if (p.tvl_usd >= 500_000_000) return 150;
   if (p.tvl_usd >= 100_000_000) return 100;
-  return 50;
+  if (p.tvl_usd >= 50_000_000) return 75;
+  if (p.tvl_usd >= 10_000_000) return 50;
+  return 25;
 }
 
-/** How long to hold, from the protocol's age: younger protocols get a longer qualifying window. */
-function holdDaysFor(age: number | null): number {
-  if (age === null) return 30;
-  if (age < 180) return 60;
-  if (age < 365) return 45;
-  return 30;
+/** How long to hold: younger or sharply moving protocols get a longer qualifying window. */
+function holdDaysFor(p: SnapshotProtocol, age: number | null): number {
+  let hold = age === null ? 45 : age < 180 ? 60 : age < 365 ? 45 : 30;
+  if (p.change_7d !== null && (p.change_7d <= -10 || p.change_7d >= 25)) hold += 15;
+  return hold;
 }
 
 /** The first chain a protocol names, or a neutral phrase. */
@@ -499,40 +513,95 @@ function chainOf(p: SnapshotProtocol): string {
   return p.chains.length > 0 ? p.chains[0]! : 'its main chain';
 }
 
+/** A deliberately coarse per-transaction gas estimate for the named chain, in USD. */
+function gasPerTx(chain: string): number {
+  const c = chain.toLowerCase();
+  if (c === 'ethereum') return 5.5;
+  if (c === 'bitcoin') return 4;
+  if (c === 'tron') return 1.8;
+  if (c === 'binance') return 0.35;
+  if (c === 'avalanche') return 0.25;
+  if (['base', 'arbitrum', 'optimism', 'polygon', 'ink', 'monad', 'hyperliquid l1', 'mantle', 'flare'].includes(c)) return 0.15;
+  if (c === 'solana' || c === 'sui' || c === 'stellar') return 0.03;
+  return 0.6;
+}
+
+function categoryKind(p: SnapshotProtocol): string {
+  const c = (p.category ?? '').toLowerCase();
+  if (c.includes('curator') || c.includes('allocator')) return 'curator';
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return 'lending';
+  if (c.includes('dex') || c.includes('liquidity') || c.includes('farm')) return 'dex';
+  if (c.includes('perpetual') || c.includes('derivative') || c.includes('basis')) return 'derivatives';
+  if (c.includes('prediction')) return 'prediction';
+  if (c.includes('staking') || c.includes('restak')) return 'staking';
+  if (c.includes('rwa') || c.includes('stable')) return 'rwa';
+  if (c.includes('bridge')) return 'bridge';
+  if (c.includes('yield')) return 'yield';
+  return 'general';
+}
+
+/** Setup and weekly effort by category: complex positions take more transactions and minutes. */
+function effortFor(kind: string): { setupTx: number; setupMinutes: number; weeklyTx: number; weeklyMinutes: number; exitTx: number; exitMinutes: number } {
+  if (kind === 'derivatives' || kind === 'prediction') return { setupTx: 4, setupMinutes: 25, weeklyTx: 2, weeklyMinutes: 12, exitTx: 3, exitMinutes: 15 };
+  if (kind === 'dex' || kind === 'lending') return { setupTx: 3, setupMinutes: 20, weeklyTx: 2, weeklyMinutes: 10, exitTx: 3, exitMinutes: 12 };
+  if (kind === 'curator' || kind === 'yield' || kind === 'bridge') return { setupTx: 3, setupMinutes: 18, weeklyTx: 1, weeklyMinutes: 8, exitTx: 3, exitMinutes: 10 };
+  if (kind === 'staking' || kind === 'rwa') return { setupTx: 2, setupMinutes: 12, weeklyTx: 1, weeklyMinutes: 6, exitTx: 2, exitMinutes: 8 };
+  return { setupTx: 2, setupMinutes: 15, weeklyTx: 1, weeklyMinutes: 8, exitTx: 2, exitMinutes: 10 };
+}
+
 /** The category's one action, in words a farmer can follow. */
 function actionFor(p: SnapshotProtocol, capital: number, chain: string): string {
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Lend $${capital} of USDC on ${name} (${chain}) and leave the deposit working.`;
-  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) return `Add $${capital} of liquidity to ${name}'s main pool on ${chain} and leave it in place.`;
-  if (c.includes('bridge')) return `Bridge $${capital} of USDC to ${chain} through ${name} and put the bridged funds to work in its app.`;
-  if (c.includes('staking') || c.includes('restak')) return `Stake $${capital} through ${name} on ${chain} and hold the receipt token.`;
-  if (c.includes('perpetual') || c.includes('derivative')) return `Deposit $${capital} of USDC as margin on ${name} and open one small hedged position.`;
-  if (c.includes('prediction')) return `Fund $${capital} on ${name} and take one market position.`;
-  if (c.includes('curator') || c.includes('allocator')) return `Deposit $${capital} into a ${name} vault on ${chain} and hold the shares.`;
-  if (c.includes('stable')) return `Mint or deposit $${capital} of the stable asset through ${name} on ${chain}.`;
-  if (c.includes('rwa')) return `Mint $${capital} of the protocol's yield-bearing asset on ${chain} and hold it.`;
-  if (c.includes('insurance')) return `Buy $${capital} of cover from ${name} on ${chain} and keep the policy live.`;
-  return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Lend $${capital} of USDC on ${name} (${chain}) at a conservative health factor and leave the deposit working; do not borrow against it for this farm.`;
+  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) return `Add $${capital} of liquidity to ${name}'s deepest stable or blue-chip pool on ${chain}, not a thin incentive pool, and leave it in place.`;
+  if (c.includes('bridge')) return `Bridge $${capital} of USDC to ${chain} through ${name}, then put the bridged funds into the destination app's main vault or pool.`;
+  if (c.includes('staking') || c.includes('restak')) return `Stake $${capital} through ${name} on ${chain}, hold the receipt token in the farm wallet, and note the unbonding period before you start.`;
+  if (c.includes('perpetual') || c.includes('derivative')) return `Deposit $${capital} of USDC as margin on ${name} and open one small delta-neutral hedged position; keep leverage at 1x or below.`;
+  if (c.includes('prediction')) return `Fund $${capital} on ${name} and split it across two liquid markets you can price, rather than one binary bet.`;
+  if (c.includes('curator') || c.includes('allocator')) return `Deposit $${capital} into ${name}'s largest established vault on ${chain}, check its current allocations before confirming, and hold the shares.`;
+  if (c.includes('stable')) return `Mint or deposit $${capital} of the stable asset through ${name} on ${chain} only while it trades within 0.5% of its peg.`;
+  if (c.includes('rwa')) return `Mint $${capital} of ${name}'s yield-bearing asset on ${chain} after checking redemption terms, and hold it in the farm wallet.`;
+  if (c.includes('insurance')) return `Buy $${capital} of cover from ${name} on ${chain} and keep the policy live for the full hold.`;
+  return `Deposit $${capital} of USDC into ${name}'s main product on ${chain} and keep the position open.`;
 }
 
 /** The weekly follow-up action for a category: real use, no extra capital required. */
 function weeklyFor(p: SnapshotProtocol): string {
   const c = (p.category ?? '').toLowerCase();
-  if (c.includes('curator') || c.includes('allocator') || c.includes('yield')) return 'check the vault allocation, claim and re-deposit any rewards, and vote or delegate if the app offers it';
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return 'check the position health, claim and re-deposit any rewards, and make one small repay-and-reborrow or top-up from rewards';
-  if (c.includes('dex') || c.includes('liquidity')) return 'claim and re-deposit any pool fees or rewards, and make one small swap through the pool';
-  if (c.includes('perpetual') || c.includes('derivative') || c.includes('basis')) return 'check margin health, keep the hedge balanced, and close and reopen the small position once';
-  if (c.includes('prediction')) return 'settle finished markets and take one new small market position from the proceeds';
-  if (c.includes('staking') || c.includes('restak')) return 'claim and re-stake any rewards and check the receipt token still tracks the stake';
-  if (c.includes('rwa') || c.includes('stable')) return 'check the yield or peg, claim and re-deposit any rewards, and keep the balance working';
+  if (c.includes('curator') || c.includes('allocator') || c.includes('yield')) return 'check the vault allocation and share price, claim and re-deposit any rewards, and vote or delegate if the app offers it';
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return 'check position health and utilization, claim and re-deposit rewards, and top up collateral from rewards if health falls';
+  if (c.includes('dex') || c.includes('liquidity')) return 'claim and re-deposit pool fees or rewards, check pool depth, and make one small swap through the pool';
+  if (c.includes('perpetual') || c.includes('derivative') || c.includes('basis')) return 'check margin health and funding, rebalance the hedge, and close and reopen the small position once';
+  if (c.includes('prediction')) return 'settle finished markets and roll proceeds into one new liquid market';
+  if (c.includes('staking') || c.includes('restak')) return 'claim and re-stake rewards and check the receipt token still tracks the stake';
+  if (c.includes('rwa') || c.includes('stable')) return 'check yield, peg and redemption queue, claim and re-deposit rewards, and keep the balance working';
   if (c.includes('bridge')) return 'bridge a small amount back or onward and put it to work again in the app';
-  return 'claim and re-deposit any rewards, vote or delegate if the app offers it, and make one small real transaction';
+  return 'claim and re-deposit rewards, vote or delegate if offered, and make one small real transaction';
+}
+
+/** The category-specific impairment check that decides an early exit. */
+function riskCheckFor(p: SnapshotProtocol): string {
+  const kind = categoryKind(p);
+  if (kind === 'curator') return 'exit early if the vault share price falls more than 2% from entry, allocations move into an asset you cannot verify, or withdrawals pause';
+  if (kind === 'lending') return 'exit early if health factor falls below 1.5, utilization stays above 95%, or the supplied asset depegs by more than 1%';
+  if (kind === 'dex') return 'exit early if pool depth falls by half, the pair depegs by more than 1%, or impermanent loss exceeds the rewards earned';
+  if (kind === 'derivatives') return 'exit early if margin health falls below 50%, funding turns persistently against the hedge, or the venue pauses withdrawals';
+  if (kind === 'prediction') return 'exit early if market liquidity disappears or resolution rules change; never add capital to chase a losing market';
+  if (kind === 'staking') return 'exit early if the receipt token trades more than 2% below its redemption value or unbonding terms change';
+  if (kind === 'rwa') return 'exit early if the asset depegs by more than 0.5%, redemptions queue beyond the stated terms, or yield stops accruing';
+  return 'exit early only if the protocol pauses, the position is impaired, or withdrawals stop working';
+}
+
+function money(v: number): string {
+  return '$' + (Math.round(v * 100) / 100).toFixed(2).replace(/\.00$/, '');
 }
 
 /** A farm plan with its totals: capital tied up, estimated gas, active minutes, and hold. */
 export interface FarmPlan {
   steps: FarmStep[];
+  chain: string;
+  tx_count: number;
   capital_usd: number;
   gas_usd: number;
   active_minutes: number;
@@ -542,53 +611,60 @@ export interface FarmPlan {
 
 /**
  * A protocol's farm plan: six steps, each an action with a cost and a time, plus the plan's
- * totals. Derived from the protocol's own record (category, chains, TVL, age), never from a
- * hand-written list of names. Gas: $2 to fund, setup, $2 per weekly action, $4 to claim,
- * revoke approvals and withdraw. Active time: 5 + 15 + 10 per week + 10 + 5 minutes.
+ * totals. Derived from the protocol's own record (category, first chain, TVL, age and
+ * seven-day move), never from a hand-written list of names. Gas is a coarse chain-aware
+ * estimate: one funding transaction, category setup transactions, weekly actions, and exit
+ * transactions. Active time is wallet setup, category setup, weekly actions, a mid-hold
+ * risk check, exit, and the closing log.
  */
 export function farmPlan(p: SnapshotProtocol, age: number | null): FarmPlan {
   const chain = chainOf(p);
   const capital = capitalFor(p);
-  const hold = holdDaysFor(age);
+  const hold = holdDaysFor(p, age);
   const weeks = Math.floor(hold / 7);
-  const setupGas = capital >= 150 ? 8 : 4;
-  const gas = 2 + setupGas + 2 * weeks + 4;
-  const active = 5 + 15 + 10 * weeks + 10 + 5;
+  const effort = effortFor(categoryKind(p));
+  const perTx = gasPerTx(chain);
+  const txCount = 1 + effort.setupTx + effort.weeklyTx * weeks + effort.exitTx;
+  const gas = Math.round(perTx * txCount * 100) / 100;
+  const setupGas = Math.round(perTx * effort.setupTx * 100) / 100;
+  const weeklyGas = Math.round(perTx * effort.weeklyTx * weeks * 100) / 100;
+  const exitGas = Math.round(perTx * effort.exitTx * 100) / 100;
+  const active = 5 + effort.setupMinutes + effort.weeklyMinutes * weeks + 5 + effort.exitMinutes + 5;
   const cost = Math.round((gas + (active * VERDICT.time_rate_usd) / 60) * 100) / 100;
   const days = Array.from({ length: weeks }, (_, i) => `day ${(i + 1) * 7}`).join(', ');
   const steps: FarmStep[] = [
     {
-      text: `Set aside a wallet you use only for this farm on ${chain}, fund it with $${capital + gas} ($${capital} of capital plus a $${gas} gas budget) and nothing else, and store its recovery phrase offline.`,
-      cost: 'about $2 of gas to fund it',
+      text: `Set aside a wallet you use only for this farm on ${chain}, fund it with $${capital} of capital plus a ${money(gas)} gas budget for about ${txCount} transactions, and store its recovery phrase offline.`,
+      cost: `about ${money(perTx)} of gas to fund it`,
       time: '5 minutes',
     },
     {
-      text: `${actionFor(p, capital, chain)} Record the position size, the entry date and the transaction hash in your log.`,
-      cost: `$${capital} of capital and about $${setupGas} of gas`,
-      time: '15 minutes to set up',
+      text: `${actionFor(p, capital, chain)} Record the position size, entry date, share or receipt balance and transaction hash in your log.`,
+      cost: `$${capital} of capital and about ${money(setupGas)} of gas`,
+      time: `${effort.setupMinutes} minutes to set up`,
     },
     {
       text: `Return on ${days} and ${weeklyFor(p)}, so the wallet shows steady use across ${weeks} weekly actions.`,
-      cost: `about $2 of gas a week, $${2 * weeks} in all`,
-      time: `10 minutes a week, ${10 * weeks} minutes in all`,
+      cost: `about ${money(weeklyGas)} of gas in all`,
+      time: `${effort.weeklyMinutes} minutes a week, ${effort.weeklyMinutes * weeks} minutes in all`,
     },
     {
-      text: `Keep the position open at least ${hold} days so it spans more than one rewards snapshot; at day ${Math.floor(hold / 2)} check the position value and exit early only if the protocol is paused or the position is impaired.`,
+      text: `Keep the position open at least ${hold} days so it spans more than one rewards snapshot; at day ${Math.floor(hold / 2)} run the risk check: ${riskCheckFor(p)}.`,
       cost: `the $${capital} stays in the position`,
-      time: `${hold} days, one 5-minute mid-hold check included above`,
+      time: `${hold} days, plus a 5-minute mid-hold risk check`,
     },
     {
       text: `When you are done, check ${p.name}'s own rewards page and claim only through the link it publishes — never through a link someone sends you — then revoke token approvals and withdraw the capital.`,
-      cost: 'about $4 of gas to claim, revoke and withdraw',
-      time: '10 minutes',
+      cost: `about ${money(exitGas)} of gas to claim, revoke and withdraw`,
+      time: `${effort.exitMinutes} minutes`,
     },
     {
-      text: `Close the log with the wallet, dates, transactions and totals — $${capital} tied up, about $${gas} of gas, ${active} active minutes over ${hold} days — so you can repeat the farm or unwind it cleanly.`,
+      text: `Close the log with the wallet, dates, transactions and totals — $${capital} tied up, about ${money(gas)} of gas, ${active} active minutes over ${hold} days — so you can repeat the farm or unwind it cleanly.`,
       cost: 'nothing but the log',
       time: '5 minutes',
     },
   ];
-  return { steps, capital_usd: capital, gas_usd: gas, active_minutes: active, hold_days: hold, cost_usd: cost };
+  return { steps, chain, tx_count: txCount, capital_usd: capital, gas_usd: gas, active_minutes: active, hold_days: hold, cost_usd: cost };
 }
 
 /** A step as one string: its action, then its cost and time, within the gate's 20..600 characters. */
@@ -610,6 +686,20 @@ export function flagsFor(p: SnapshotProtocol, age: number | null): string[] {
   else if (p.change_7d >= 25) flags.push('7d spike');
   if (p.chains.length >= 4) flags.push('multi-chain');
   return flags;
+}
+
+
+/** Evidence grade from snapshot completeness only: missing/clipped inputs and sharp moves lower it. */
+export function evidenceGrade(p: SnapshotProtocol, age: number | null): 'A' | 'B' | 'C' {
+  let cautions = 0;
+  if (age === null) cautions += 2;
+  else if (age < 180) cautions += 1;
+  if (p.change_7d === null) cautions += 2;
+  else if (p.change_7d < GROWTH_CLIP.floor || p.change_7d > GROWTH_CLIP.cap) cautions += 2;
+  else if (p.change_7d <= -10 || p.change_7d >= 25) cautions += 1;
+  if (!p.category) cautions += 1;
+  if (p.chains.length === 0) cautions += 1;
+  return cautions === 0 ? 'A' : cautions === 1 ? 'B' : 'C';
 }
 
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
@@ -647,6 +737,12 @@ export function buildBoard(snapshot: Snapshot, fit: ModelFit): BoardRow[] {
     implied_high_usd: Math.max(1, Math.round(s.implied * 10 ** fit.resid_p75)),
     verdict: s.verdict,
     verdict_net_usd: s.net,
+    verdict_net_low_usd: Math.round(Math.max(1, Math.round(s.implied * 10 ** fit.resid_p25)) * VERDICT.drop_share - s.plan.cost_usd),
+    verdict_net_high_usd: Math.round(Math.max(1, Math.round(s.implied * 10 ** fit.resid_p75)) * VERDICT.drop_share - s.plan.cost_usd),
+    farm_breakeven_share: Math.round((s.plan.cost_usd / s.implied) * 1e8) / 1e8,
+    evidence_grade: evidenceGrade(s.p, s.age),
+    farm_chain: s.plan.chain,
+    farm_tx_count: s.plan.tx_count,
     farm_capital_usd: s.plan.capital_usd,
     farm_gas_usd: s.plan.gas_usd,
     farm_active_minutes: s.plan.active_minutes,
@@ -745,6 +841,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       age_unknown: board.filter((r) => r.age_days === null).length,
       growth_missing: board.filter((r) => r.change_7d === null).length,
       growth_clipped: board.filter((r) => r.change_7d !== null && (r.change_7d < GROWTH_CLIP.floor || r.change_7d > GROWTH_CLIP.cap)).length,
+      evidence_a: board.filter((r) => r.evidence_grade === 'A').length,
+      evidence_b: board.filter((r) => r.evidence_grade === 'B').length,
+      evidence_c: board.filter((r) => r.evidence_grade === 'C').length,
     },
     ledger,
     ledger_rows: ledgerRows,
@@ -768,6 +867,12 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       implied_high_usd: r.implied_high_usd,
       verdict: r.verdict,
       verdict_net_usd: r.verdict_net_usd,
+      verdict_net_low_usd: r.verdict_net_low_usd,
+      verdict_net_high_usd: r.verdict_net_high_usd,
+      farm_breakeven_share: r.farm_breakeven_share,
+      evidence_grade: r.evidence_grade,
+      farm_chain: r.farm_chain,
+      farm_tx_count: r.farm_tx_count,
       farm_capital_usd: r.farm_capital_usd,
       farm_gas_usd: r.farm_gas_usd,
       farm_active_minutes: r.farm_active_minutes,
