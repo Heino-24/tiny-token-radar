@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/Heino-24/tiny-token-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/Heino-24/tiny-token-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-Token Radar v1: 198 pre-token protocols ranked by implied value — fitted size
+Token Radar v2: 198 pre-token protocols ranked by implied value — fitted size
 curve x token odds, both fitted at runtime from the sealed DefiLlama snapshot.
 
 ## What it does
@@ -17,8 +17,10 @@ static, no-network dashboard:
   protocols that already trade (ratio-filtered comps). Miss 10-fold and
   walk-forward are computed on every run and printed on the dashboard.
 - **Token odds** — logistic ridge (l2=1) + one-hot top-8 categories over the
-  dated peers, category statistics train-only. Brier and AUC 10-fold are
-  computed on every run.
+  dated peers in board-eligible categories only (453, 246 with a token — the
+  training population is the population the board ranks). Brier 0.188 and AUC
+  0.785 10-fold, quintile-calibrated, with the record behind the odds by
+  listing year shown in the Model tab. Category statistics train-only.
 - **Implied value** = fitted market cap x token odds. Board: the 198
   protocols that pass the watchlist rule without the TVL floor (all 40
   watchlist slugs inside). 7 rows with no `listed_at` use the peer base rate
@@ -42,9 +44,9 @@ scorer's copy).
 
 ## Honesty notes
 
-- AUC 10-fold is ~0.77, below the 0.78 top-10 bar: the snapshot holds no
-  more signal (interactions, temporal hazard and GBM were all tried and
-  failed). The dashboard says so.
+- AUC 10-fold is 0.785, inside the 0.78–0.84 band the best dashboards show;
+  the calendar walk-forward is weak (AUC 0.537) because the launch hazard
+  drifts across cohorts — the Model tab says so and shows the record by year.
 - 20 `parentProtocol` products pass the snapshot filter because that field
   is not in the data — disclosed on the dashboard, not hidden.
 - Odds are a peer record, not a forecast. No row says a token will launch.

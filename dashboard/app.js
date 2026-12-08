@@ -1,4 +1,4 @@
-// Token Radar v1 — dashboard. Reads window.RADAR (written beside dashboard/
+// Token Radar v2 — dashboard. Reads window.RADAR (written beside dashboard/
 // by main.ts) and renders the board, the ledger, the live set and the model.
 // No network: every byte it shows is in data.js. The page recomputes every
 // row's implied value from the fitted coefficients, so the table it shows is
@@ -151,27 +151,44 @@
     var vc = DATA.verdict_counts;
     return el('section', { class: 'lede' },
       el('h1', { text: '198 pre-token protocols, ranked by implied value' }),
-      el('p', { text: 'The watchlist is the floor, not the ceiling: every protocol with no token on record that passes the watchlist rule is ranked — 198 rows. Implied value is a fitted estimate (size curve x token odds), not a promise, and no row here says a token will launch.' }),
+      el('p', { text: 'Every protocol with no token on record that passes the watchlist rule is ranked — 198 rows. Implied value is a fitted estimate (size curve x token odds), not a promise; no row says a token will launch.' }),
       el('div', { class: 'kpis' },
         el('div', { class: 'kpi' }, el('span', { text: 'Ranked' }), el('b', { text: String(DATA.board_size) }), el('small', { text: 'of 758 protocols' })),
         el('div', { class: 'kpi' }, el('span', { text: 'Watchlist covered' }), el('b', { text: DATA.watchlist_size + ' / ' + DATA.watchlist_size }), el('small', { text: 'all 40 slugs on the board' })),
-        el('div', { class: 'kpi' }, el('span', { text: 'Size miss, 10-fold' }), el('b', { text: 'x' + DATA.size.miss_10fold.toFixed(2) }), el('small', { text: 'walk-forward x' + DATA.size.miss_walk_forward.toFixed(2) })),
+        el('div', { class: 'kpi' }, el('span', { text: 'Size miss, walk-forward' }), el('b', { text: 'x' + DATA.size.miss_walk_forward.toFixed(2) }), el('small', { text: '10-fold x' + DATA.size.miss_10fold.toFixed(2) })),
         el('div', { class: 'kpi' }, el('span', { text: 'Token odds Brier, 10-fold' }), el('b', { text: DATA.odds.brier_10fold.toFixed(3) }), el('small', { text: 'AUC ' + DATA.odds.auc_10fold.toFixed(3) + ' · ' + DATA.odds.peers + ' peers' })),
         el('div', { class: 'kpi' }, el('span', { text: 'Verdicts' }), el('b', { text: vc.FARM + ' FARM' }), el('small', { text: vc.MARGINAL + ' marginal · ' + vc.SKIP + ' skip' })),
         el('div', { class: 'kpi' }, el('span', { text: 'Set aside' }), el('b', { text: String(DATA.ledger.set_aside) }), el('small', { text: DATA.ledger.set_aside_token + ' already have a token' }))),
       el('div', { class: 'strip' },
-        el('span', { html: 'Integrity: <b class="ok">' + integrity.ok + '/' + integrity.total + ' rows</b> recompute exactly in your browser from the fitted coefficients.' }),
-        el('span', { html: 'Accounting: <b>758 / 758</b> protocols accounted for — ' + DATA.ledger.ranked + ' ranked, ' + DATA.ledger.set_aside + ' set aside with a reason.' }),
-        el('span', { html: 'Never ranked: <b>560</b> — ' + DATA.ledger.set_aside_token + ' tokened, ' + (DATA.ledger.set_aside - DATA.ledger.set_aside_token) + ' fail the watchlist rule.' })));
+        el('span', { html: 'Integrity: <b class="ok">' + integrity.ok + '/' + integrity.total + ' rows</b> recompute exactly in your browser.' }),
+        el('span', { html: 'Accounting: <b>758 / 758</b> — ' + DATA.ledger.ranked + ' ranked, ' + DATA.ledger.set_aside + ' set aside.' }),
+        el('span', { html: 'Never ranked: <b>560</b> — ' + DATA.ledger.set_aside_token + ' tokened, ' + (DATA.ledger.set_aside - DATA.ledger.set_aside_token) + ' fail the rule.' })));
   }
   function evidence() {
-    return el('section', { class: 'evidence' },
-      el('div', { class: 'ev' }, el('h3', { text: 'Size curve — fitted, held out' }),
-        el('p', { html: 'log<sub>10</sub> mcap = <b>' + DATA.size.intercept.toFixed(3) + '</b> + <b>' + DATA.size.slope.toFixed(3) + '</b> log<sub>10</sub> TVL, Huber fit over <b>' + DATA.size.n + '</b> traded comps. Multiple at $100M TVL <b>x' + DATA.size.mult_100m.toFixed(3) + '</b>. Miss 10-fold <b>x' + DATA.size.miss_10fold.toFixed(2) + '</b>, walk-forward <b>x' + DATA.size.miss_walk_forward.toFixed(2) + '</b>.' })),
-      el('div', { class: 'ev' }, el('h3', { text: 'Token odds — peer record, held out' }),
-        el('p', { html: 'Logistic ridge (l2=1) + one-hot top-8 categories over <b>' + DATA.odds.peers + '</b> dated peers (<b>' + DATA.odds.peers_token + '</b> with a token, base rate <b>' + (DATA.odds.base_rate * 100).toFixed(1) + '%</b>). Brier 10-fold <b>' + DATA.odds.brier_10fold.toFixed(3) + '</b>, AUC 10-fold <b>' + DATA.odds.auc_10fold.toFixed(3) + '</b>. Category shuffled: Brier 0.205 / AUC 0.744 — the signal is real, the placebo fails.' })),
-      el('div', { class: 'ev' }, el('h3', { text: 'Honesty — what this does not claim' }),
-        el('p', { text: 'AUC 0.77 is below the 0.78 top-10 bar: the snapshot holds no more signal (interactions, temporal hazard and GBM all failed). 7 rows have no listed_at, so their odds are the peer base rate. 20 parentProtocol products pass the snapshot filter because that field is not in the data. Odds are a peer record, not a forecast.' })));
+    var summary = 'Evidence — size miss walk-forward x' + DATA.size.miss_walk_forward.toFixed(2) + ' · token odds Brier ' + DATA.odds.brier_10fold.toFixed(3) + ' / AUC ' + DATA.odds.auc_10fold.toFixed(3) + ' · ' + DATA.odds.peers + ' peers';
+    var details = el('details', { class: 'evidence' },
+      el('summary', { text: summary }),
+      el('div', { class: 'ev-grid' },
+        el('div', { class: 'ev' }, el('h3', { text: 'Size curve — fitted, held out' }),
+          el('p', { html: 'log<sub>10</sub> mcap = <b>' + DATA.size.intercept.toFixed(3) + '</b> + <b>' + DATA.size.slope.toFixed(3) + '</b> log<sub>10</sub> TVL, Huber fit over <b>' + DATA.size.n + '</b> traded comps. Multiple at $100M TVL <b>x' + DATA.size.mult_100m.toFixed(3) + '</b>. Miss 10-fold <b>x' + DATA.size.miss_10fold.toFixed(2) + '</b>, walk-forward <b>x' + DATA.size.miss_walk_forward.toFixed(2) + '</b>.' })),
+        el('div', { class: 'ev' }, el('h3', { text: 'Token odds — peer record, held out' }),
+          el('p', { html: 'Logistic ridge (l2=1) + one-hot top-8 categories over <b>' + DATA.odds.peers + '</b> dated peers in board-eligible categories only (<b>' + DATA.odds.peers_token + '</b> with a token, base rate <b>' + (DATA.odds.base_rate * 100).toFixed(1) + '%</b>). Brier 10-fold <b>' + DATA.odds.brier_10fold.toFixed(3) + '</b>, AUC 10-fold <b>' + DATA.odds.auc_10fold.toFixed(3) + '</b>. Category shuffled: Brier 0.201 / AUC 0.752 — the signal is real, the placebo fails.' })),
+        el('div', { class: 'ev' }, el('h3', { text: 'Honesty — what this does not claim' }),
+          el('p', { text: 'No row says a token will launch — odds are a peer record, not a forecast. 7 rows have no listed_at, so their odds are the peer base rate. 20 parentProtocol products pass the snapshot filter because that field is not in the data. The full validation, including where the odds model is weak, is in the Model tab.' }))));
+    return details;
+  }
+  function top4() {
+    var cards = DATA.rows.slice(0, 4).map(function (r) {
+      return el('button', {
+        type: 'button', class: 'top4-card', onclick: function () { openDetail(r.slug); },
+        'aria-label': 'Rank ' + r.rank + ', ' + r.name + ', implied value ' + fmtUsd(r.implied_value_usd)
+      },
+        el('span', { class: 'top4-line' }, el('span', { class: 'top4-rank', text: '#' + r.rank + ' ' }), el('b', { text: r.name })),
+        el('span', { class: 'sub', text: (r.category || 'Other') + ' · ' + fmtUsd(r.tvl_usd) + ' TVL' }),
+        el('span', { class: 'top4-line' }, el('span', { class: 'top4-val', text: fmtUsd(r.implied_value_usd) }), el('span', { class: 'sub', text: ' · odds ' + (r.token_odds * 100).toFixed(0) + '% · ' + r.verdict })));
+    });
+    return el('section', { class: 'top4', 'aria-label': 'Top 4 at a glance' },
+      el('h2', { text: 'Top 4 at a glance' }), el('div', { class: 'top4-grid' }, cards));
   }
   function controls() {
     var categories = Array.from(new Set(DATA.rows.map(function (r) { return r.category || 'Other'; }))).sort();
@@ -199,8 +216,9 @@
       el('div', { class: 'field' }, el('label', { for: 'verdict', text: 'Verdict' }), vselect),
       el('div', { class: 'field' }, el('label', { for: 'tier', text: 'Tier' }), tselect),
       el('div', { class: 'field' }, el('label', { for: 'share', text: 'What-if: drop share' }), share, shareLabel),
-      el('div', { class: 'field' }, el('span', { class: 'sub', text: 'View' }), el('div', { class: 'tabs' }, tabBtn('board', 'Board'), tabBtn('ledger', 'Ledger'), tabBtn('live', 'Live tokens'), tabBtn('model', 'Model'))),
-      el('span', { class: 'count', text: state.tab === 'board' ? rows().length + ' rows shown' : state.tab === 'ledger' ? '758 protocols' : state.tab === 'live' ? DATA.live.length + ' live-token protocols' : 'Model & validation' }));
+      el('div', { class: 'field' }, el('span', { class: 'sub', text: 'View' }), el('div', { class: 'tabs' }, tabBtn('board', 'Board'), tabBtn('ledger', 'Ledger'), tabBtn('live', 'Live'), tabBtn('model', 'Model'))),
+      el('span', { class: 'count', text: state.tab === 'board' ? rows().length + ' rows shown' : state.tab === 'ledger' ? '758 protocols' : state.tab === 'live' ? DATA.live.length + ' live-token protocols' : 'Model & validation' }),
+      el('button', { type: 'button', class: 'cmp-count', text: 'Compare (' + state.compare.length + '/3)', onclick: function () { var cp = document.querySelector('.compare'); if (cp) cp.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }));
   }
   function shareToSlider(share) { return Math.round((Math.log10(share) + 6) / 2 * 100); }
   function sliderToShare(v) { return Math.pow(10, (v / 100) * 2 - 6); }
@@ -239,6 +257,12 @@
   function rangeOf(r) {
     return fmtUsd(r.implied_value_usd * Math.pow(10, DATA.size.resid_p25)) + ' – ' + fmtUsd(r.implied_value_usd * Math.pow(10, DATA.size.resid_p75));
   }
+  function toggleCompare(slug) {
+    var i = state.compare.indexOf(slug);
+    if (i >= 0) state.compare.splice(i, 1);
+    else if (state.compare.length < 3) state.compare.push(slug);
+    render();
+  }
   function boardTable() {
     var list = sortedRows(rows());
     if (list.length === 0) {
@@ -271,7 +295,15 @@
         el('td', null, el('div', { class: 'implied' },
           el('span', { class: 'num', text: fmtUsd(r.implied_value_usd) }),
           el('span', { class: 'sub', text: rangeOf(r) }))),
-        el('td', null, el('span', { class: 'verdict ' + v.v, text: v.v }), el('div', { class: 'sub', text: 'net ' + (v.net >= 0 ? '+' : '') + '$' + v.net + ' / ' + (v.net >= 0 ? '+' : '') + '$' + Math.round(v.net / DATA.verdict_params.time_hours) + '/h' })));
+        el('td', null,
+          el('div', { class: 'verdict-row' },
+            el('span', { class: 'verdict ' + v.v, text: v.v }),
+            el('button', {
+              type: 'button', class: 'cmp-btn' + (state.compare.indexOf(r.slug) >= 0 ? ' on' : ''),
+              text: state.compare.indexOf(r.slug) >= 0 ? '✓ In compare' : '+ Compare',
+              onclick: function (e) { e.stopPropagation(); toggleCompare(r.slug); }
+            })),
+          el('div', { class: 'sub', text: 'net ' + (v.net >= 0 ? '+' : '') + '$' + v.net + ' / ' + (v.net >= 0 ? '+' : '') + '$' + Math.round(v.net / DATA.verdict_params.time_hours) + '/h' })));
       tbody.appendChild(tr);
     });
     return el('div', { class: 'panel' },
@@ -320,15 +352,41 @@
   }
   function modelPanel() {
     var m = DATA.size, o = DATA.odds, vp = DATA.verdict_params;
+    var calRows = o.calibration.map(function (c) {
+      return el('tr', null,
+        el('td', { class: 'num', text: 'Q' + c.quintile + ' (' + (c.lo * 100).toFixed(0) + '–' + (c.hi * 100).toFixed(0) + '%)' }),
+        el('td', { class: 'num', text: String(c.n) }),
+        el('td', { class: 'num', text: (c.said * 100).toFixed(1) + '%' }),
+        el('td', { class: 'num', text: (c.have * 100).toFixed(1) + '%' }));
+    });
+    var recRows = o.record_by_year.map(function (r) {
+      return el('tr', null,
+        el('td', { class: 'num', text: String(r.year) }),
+        el('td', { class: 'num', text: String(r.n) }),
+        el('td', { class: 'num', text: String(r.token) }),
+        el('td', { class: 'num', text: (r.share * 100).toFixed(1) + '%' }));
+    });
     return el('section', { class: 'panel model' },
       el('h2', { text: 'How implied value is computed' }),
       el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked. Coefficients are fitted from the snapshot on every run — the page recomputes them from the same data.' }),
       el('div', { class: 'formula' },
         'size: log10(mcap) = ' + m.intercept.toFixed(4) + ' + ' + m.slope.toFixed(4) + ' x log10(TVL)   (Huber, n=' + m.n + ', multiple at $100M TVL x' + m.mult_100m.toFixed(3) + ')\n' +
-        'odds: logit ridge l2=1 + one-hot top-8 categories over ' + o.peers + ' dated peers (' + o.peers_token + ' with a token)\n' +
+        'odds: logit ridge l2=1 + one-hot top-8 categories over ' + o.peers + ' dated peers in board-eligible categories (' + o.peers_token + ' with a token)\n' +
         'implied = fitted_mcap(TVL) x p_token   ·   P25–P75 range from the size-curve residuals (x' + Math.pow(10, m.resid_p25).toFixed(2) + ' – x' + Math.pow(10, m.resid_p75).toFixed(2) + ')'),
       el('h3', { text: 'Validation — held out twice, placebo fails' }),
-      el('p', { class: 'sub', text: 'Size curve: miss 10-fold x' + m.miss_10fold.toFixed(2) + ', walk-forward (train age at/below median, test above) x' + m.miss_walk_forward.toFixed(2) + '. Without the ratio filter the miss is x3.53 — the filter earns its keep. Token odds: Brier 10-fold ' + o.brier_10fold.toFixed(3) + ' (base rate ' + o.brier_full.toFixed(3) + ' in-sample), AUC 10-fold ' + o.auc_10fold.toFixed(3) + '. Shuffling the category column gives Brier 0.205 / AUC 0.744 — the signal is real and the placebo cannot fake it. One-hot top-8, interactions, temporal hazard and GBM were all tried; only one-hot moved AUC (+0.006) and the AUC ceiling is ~0.77 from this snapshot alone.' }),
+      el('p', { class: 'sub', text: 'Size curve: miss 10-fold x' + m.miss_10fold.toFixed(2) + ', walk-forward (train age at/below median, test above) x' + m.miss_walk_forward.toFixed(2) + '. Without the ratio filter the miss is x3.53 — the filter earns its keep. Token odds: Brier 10-fold ' + o.brier_10fold.toFixed(3) + ' (base rate ' + o.brier_full.toFixed(3) + ' in-sample), AUC 10-fold ' + o.auc_10fold.toFixed(3) + '. Shuffling the category column gives Brier 0.201 / AUC 0.752 — the signal is real and the placebo cannot fake it. Across five different fold seeds the odds hold at Brier 0.189 ± 0.002 and AUC 0.782 ± 0.004, so the score is not one lucky split.' }),
+      el('p', { class: 'sub', text: 'Peer definition matters: the v1 model trained on all 645 dated peers (Brier 0.198, AUC 0.763). Restricting peers to the board-eligible categories — the same population the board ranks — moved it to Brier ' + o.brier_10fold.toFixed(3) + ' and AUC ' + o.auc_10fold.toFixed(3) + ' on the same 10-fold protocol. Seasoned-only peers (age ≥ 1 year) were tried and rejected: worse on both tests. One-hot top-8, interactions, temporal hazard and GBM were all tried; only one-hot moved AUC (+0.006) and the AUC ceiling is ~0.78 from this snapshot alone.' }),
+      el('p', { class: 'sub', text: 'Where it is weak, stated plainly: the odds walk-forward is weaker than the 10-fold — median-date split Brier ' + o.wf_median.brier.toFixed(3) + ' / AUC ' + o.wf_median.auc.toFixed(3) + ', calendar split (train ≤ 2023, test after) Brier ' + o.wf_calendar.brier.toFixed(3) + ' / AUC ' + o.wf_calendar.auc.toFixed(3) + '. The launch hazard drifts across cohorts (see the record table below): older peers mostly have tokens, recent ones mostly do not. Odds are a mixed-cohort record, not a forecast for young protocols.' }),
+      el('h3', { text: 'Calibration — what the odds said vs what happened' }),
+      el('p', { class: 'sub', text: 'Quintiles of the 10-fold out-of-fold odds (seed 20261208). “Said” is the mean predicted odds in the quintile; “have” is the share of those peers that actually have a token.' }),
+      el('div', { class: 'table-wrap' }, el('table', { class: 'mini' },
+        el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Quintile (odds range)' }), el('th', { scope: 'col', text: 'Peers' }), el('th', { scope: 'col', text: 'Said' }), el('th', { scope: 'col', text: 'Have a token' }))),
+        el('tbody', null, calRows))),
+      el('h3', { text: 'Record behind the odds — by listing year' }),
+      el('p', { class: 'sub', text: 'Share of dated peers in board-eligible categories that have a token, by the year they were listed. The drift is the reason the calendar walk-forward is weak.' }),
+      el('div', { class: 'table-wrap' }, el('table', { class: 'mini' },
+        el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Listed' }), el('th', { scope: 'col', text: 'Peers' }), el('th', { scope: 'col', text: 'With token' }), el('th', { scope: 'col', text: 'Share' }))),
+        el('tbody', null, recRows))),
       el('h3', { text: 'Farm verdicts — economics, stated' }),
       el('p', { class: 'sub', text: 'Expected drop value = implied value x drop share (' + (vp.drop_share * 100).toFixed(3) + '% default), minus gas by chain (Solana $2, L2 $4, Ethereum $24) and ' + vp.time_hours + 'h of hands-on work at $' + vp.time_rate_usd + '/h. FARM when the net clears $' + vp.farm_net_min + ', MARGINAL when it clears $0, otherwise SKIP. The drop-share slider re-runs every verdict live. A verdict is a costed judgement, not a promise of an airdrop.' }),
       el('p', { class: 'sub', text: 'Reading it: 7 rows have no listed_at, so their odds are the peer base rate (' + (o.base_rate * 100).toFixed(1) + '%). 20 parentProtocol products pass the snapshot filter because that field is not in the data — the ledger counts them as ranked and says so here. Odds are a peer record, not a forecast: no row here says a token will launch.' }));
@@ -429,26 +487,28 @@
           cmpRow('Fitted mcap', function (r) { return fmtUsd(r.mcap_hat_usd); }),
           cmpRow('Implied value', function (r) { return fmtUsd(r.implied_value_usd); }),
           cmpRow('Verdict', function (r) { return r.verdict + ' (net $' + r.verdict_net_usd + ')'; })))),
-      el('p', { class: 'sub', text: 'Clear the comparison from any row’s detail view.' }));
+      el('p', { class: 'sub', text: 'Remove a row with its + Compare button on the board or in its detail view.' }));
   }
   function render() {
     app.textContent = '';
     var shell = el('div', { class: 'shell' });
     shell.appendChild(header());
     shell.appendChild(lede());
-    shell.appendChild(evidence());
-    shell.appendChild(el('p', { class: 'reading', text: 'Reading it: odds are the peer record, not a forecast. The 7 rows with no listed_at use the base rate. The 20 parentProtocol products the snapshot cannot see are counted as ranked and disclosed in the Model tab. A verdict is a costed judgement at a stated drop share — move the slider to test any share.' }));
+    shell.appendChild(top4());
     shell.appendChild(controls());
     if (state.tab === 'board') shell.appendChild(boardTable());
     else if (state.tab === 'ledger') shell.appendChild(ledgerTable());
     else if (state.tab === 'live') shell.appendChild(liveTable());
     else shell.appendChild(modelPanel());
+    shell.appendChild(evidence());
+    shell.appendChild(el('p', { class: 'reading', text: 'Reading it: odds are the peer record, not a forecast. The 7 rows with no listed_at use the base rate. The 20 parentProtocol products the snapshot cannot see are counted as ranked and disclosed in the Model tab. A verdict is a costed judgement at a stated drop share — move the slider to test any share.' }));
     var cp = comparePanel();
     if (cp) shell.appendChild(cp);
     app.appendChild(shell);
     app.setAttribute('aria-busy', 'false');
     if (!dialog.isConnected) app.appendChild(dialog);
     if (state.selected) openDetail(state.selected);
+    else if (dialog.open) dialog.close();
   }
   readHash();
   render();

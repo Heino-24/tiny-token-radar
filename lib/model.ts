@@ -1,10 +1,16 @@
-// Token Radar v1 — model fitted at runtime from the sealed snapshot.
+// Token Radar v2 — model fitted at runtime from the sealed snapshot.
 //
 // implied_value = fitted_mcap(TVL) x p_token(age, TVL, growth, chains, category)
 //   fitted_mcap: Huber log-log size curve over protocols that already trade
 //     (comps with mcap/TVL in [0.02, 1.5], n=87), fitted fresh on every run.
 //   p_token: logistic ridge (l2=1) + one-hot top-8 categories over dated peers
-//     (n=645, 327 with a token), category statistics train-only.
+//     in board-eligible categories only (n=453, 246 with a token): the
+//     training population is the same population the board ranks, so the
+//     categories the board can never rank (Bridge, CEX, Liquid Staking and
+//     the rest) do not dilute the fit. Category statistics train-only.
+//   10-fold indices are the fixed protocol in lib/folds.ts (numpy
+//     default_rng(20261208), shuffle, array_split) so the dashboard's
+//     10-fold numbers reproduce the Python validation exactly.
 // Nothing is hardcoded: every coefficient is fitted from snapshot.json when
 // main.ts runs. Board: the 198 protocols that pass the watchlist rule without
 // the TVL floor (see eligible()); the 40 watchlist slugs are all inside it.
@@ -39,6 +45,8 @@ export class SnapshotError extends Error {
   }
 }
 
+import { ODDS_FOLDS, SIZE_FOLDS } from './folds.ts';
+
 const DAY_MS = 86_400_000;
 
 // ---------- numeric helpers (dependency-free) ----------
@@ -58,34 +66,17 @@ function sigmoid(z: number): number {
 }
 const log10 = (v: number): number => Math.log10(v);
 
-// Deterministic PRNG (mulberry32) for the 10-fold split; fixed seed, no clock.
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0; a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-// Shuffled fold indices, array_split into 10 folds (same shape as the Python
-// reference split; the seed is fixed so two runs write identical bytes).
-export function makeFolds(n: number, seed = 20261208): number[][] {
-  const rnd = mulberry32(seed);
-  const idx = Array.from({ length: n }, (_, i) => i);
-  for (let i = n - 1; i > 0; i--) {
-    const j = Math.floor(rnd() * (i + 1));
-    [idx[i], idx[j]] = [idx[j], idx[i]];
+// The 10-fold indices come from lib/folds.ts (fixed protocol: numpy
+// default_rng(20261208), shuffle, array_split). A fold set must cover
+// exactly 0..n-1 once each, or the validation it reports is not a 10-fold.
+function checkFolds(folds: number[][], n: number, what: string): void {
+  if (folds.length !== 10) throw new Error(`${what}: ${folds.length} folds, want 10`);
+  const seen = new Array<boolean>(n).fill(false);
+  for (const f of folds) for (const i of f) {
+    if (i < 0 || i >= n || seen[i]) throw new Error(`${what}: fold index ${i} out of range or repeated`);
+    seen[i] = true;
   }
-  const folds: number[][] = [];
-  const base = Math.floor(n / 10), extra = n % 10;
-  let at = 0;
-  for (let k = 0; k < 10; k++) {
-    const size = base + (k < extra ? 1 : 0);
-    folds.push(idx.slice(at, at + size));
-    at += size;
-  }
-  return folds;
+  if (seen.some((v) => !v)) throw new Error(`${what}: folds do not cover all ${n} rows`);
 }
 
 // Solve A x = b (dense Gaussian elimination with partial pivoting).
@@ -289,6 +280,10 @@ function auc(y: number[], s: number[]): number {
 }
 
 // ---------- fit everything from the snapshot (one call, deterministic) ----------
+export interface CalibrationBin { quintile: number; n: number; said: number; have: number; lo: number; hi: number }
+export interface RecordYear { year: number; n: number; token: number; share: number }
+export interface WfScore { brier: number; auc: number }
+
 export interface FitResult {
   sizeA: number;
   sizeB: number;
@@ -303,8 +298,20 @@ export interface FitResult {
   oddsBrier10f: number;
   oddsAuc10f: number;
   oddsBrierFull: number;
+  oddsCalibration: CalibrationBin[];
+  oddsRecordByYear: RecordYear[];
+  oddsWfMedian: WfScore;
+  oddsWfCalendar: WfScore;
   peersN: number;
   peersToken: number;
+}
+
+// Numpy type-7 quantile (linear interpolation), for the calibration bins.
+function quantile(sorted: number[], q: number): number {
+  const pos = (sorted.length - 1) * q;
+  const lo = Math.floor(pos), hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
 }
 
 function designRow(
@@ -355,8 +362,9 @@ export function fitModel(snapshot: Snapshot): FitResult {
   const ys = fidx.map((i) => log10(comps[i].mcap_usd as number));
   const [sizeA, sizeB] = huberFit(xs, ys);
   const sizeMult100m = 10 ** (sizeA + sizeB * 8 - 8);
-  // 10-fold miss (same folds shape for both models; folds index the filtered set).
-  const foldsS = makeFolds(xs.length);
+  // 10-fold miss (fixed folds from lib/folds.ts, verified to cover 0..n-1).
+  checkFolds(SIZE_FOLDS, xs.length, 'size folds');
+  const foldsS = SIZE_FOLDS;
   const predS = new Array<number>(xs.length).fill(0);
   for (const f of foldsS) {
     const tr = xs.map((_, i) => i).filter((i) => !f.includes(i));
@@ -381,8 +389,15 @@ export function fitModel(snapshot: Snapshot): FitResult {
   const cfWF = huberFit(trWF.map((k) => xs[k]), trWF.map((k) => ys[k]));
   const sizeMissWF = median(teWF.map((k) => 10 ** Math.abs(cfWF[0] + cfWF[1] * xs[k] - ys[k])));
 
-  // Token odds v2 over dated peers.
-  const peers = protos.filter((p) => p.listed_at);
+  // Token odds v2 over dated peers in board-eligible categories only.
+  // The training population equals the ranking population: categories the
+  // board can never rank (Bridge, Canonical Bridge, Liquid Staking, Liquid
+  // Restaking, Restaked BTC, CEX) are excluded, so they do not dilute the
+  // fit. Category 'None' (null) is not excluded — it is not a category.
+  const PEER_EXCLUDED_CATS = new Set([
+    'Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX',
+  ]);
+  const peers = protos.filter((p) => p.listed_at && !(p.category !== null && PEER_EXCLUDED_CATS.has(p.category)));
   const yO = peers.map((p) => (hasToken(p) ? 1 : 0));
   const top8 = top8Categories(peers.map((p) => p.category ?? 'None'));
   const stFull = trainStatsFor(peers, yO);
@@ -390,7 +405,8 @@ export function fitModel(snapshot: Snapshot): FitResult {
   const betaFull = logitFit(Xfull, yO);
   const pFull = Xfull.map((row) => sigmoid(row.reduce((s, v, j) => s + v * betaFull[j], 0)));
   const oddsBrierFull = brier(yO, pFull);
-  const foldsO = makeFolds(peers.length);
+  checkFolds(ODDS_FOLDS, peers.length, 'odds folds');
+  const foldsO = ODDS_FOLDS;
   const p10 = new Array<number>(peers.length).fill(0);
   for (const f of foldsO) {
     const tr = peers.map((_, i) => i).filter((i) => !f.includes(i));
@@ -401,6 +417,53 @@ export function fitModel(snapshot: Snapshot): FitResult {
       p10[idx] = sigmoid(row.reduce((s, v, j) => s + v * beta[j], 0));
     });
   }
+  // Quintile calibration from the 10-fold out-of-fold odds: for each
+  // quintile of predicted odds, what the model said vs what share of
+  // peers actually have a token. Bins follow numpy quantile edges.
+  const sortedP10 = [...p10].sort((a, b) => a - b);
+  const qEdges = [0, 0.2, 0.4, 0.6, 0.8, 1.0].map((q) => quantile(sortedP10, q));
+  const oddsCalibration: CalibrationBin[] = qEdges.slice(0, 5).map((lo, k) => {
+    const hi = qEdges[k + 1];
+    const idxs = p10.map((p, i) => (p >= lo && (k === 4 ? p <= hi : p < hi) ? i : -1)).filter((i) => i >= 0);
+    return {
+      quintile: k + 1,
+      n: idxs.length,
+      said: idxs.length ? mean(idxs.map((i) => p10[i])) : 0,
+      have: idxs.length ? mean(idxs.map((i) => yO[i])) : 0,
+      lo, hi,
+    };
+  });
+  // Record behind the odds: share with a token, by listing year.
+  const byYear = new Map<number, { n: number; token: number }>();
+  peers.forEach((p, i) => {
+    const y = Number(p.listed_at!.slice(0, 4));
+    const r = byYear.get(y) ?? { n: 0, token: 0 };
+    r.n += 1; r.token += yO[i];
+    byYear.set(y, r);
+  });
+  const oddsRecordByYear: RecordYear[] = [...byYear.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([year, r]) => ({ year, n: r.n, token: r.token, share: r.n ? r.token / r.n : 0 }));
+  // Walk-forward odds: fit on the older half / older years, score the rest.
+  // (a) split at the median listing date; (b) calendar split train <= 2023.
+  const fitOnScore = (trIdx: number[], teIdx: number[]): WfScore => {
+    if (!trIdx.length || !teIdx.length) return { brier: NaN, auc: NaN };
+    const st = trainStatsFor(trIdx.map((i) => peers[i]), trIdx.map((i) => yO[i]));
+    const beta = logitFit(trIdx.map((i) => designRow(peers[i], snapshot.as_of, st, top8)), trIdx.map((i) => yO[i]));
+    const pred = teIdx.map((i) => sigmoid(designRow(peers[i], snapshot.as_of, st, top8).reduce((s, v, j) => s + v * beta[j], 0)));
+    return { brier: brier(teIdx.map((i) => yO[i]), pred), auc: auc(teIdx.map((i) => yO[i]), pred) };
+  };
+  const listedMs = peers.map((p) => Date.parse(p.listed_at as string));
+  const medListed = median(listedMs);
+  const oddsWfMedian = fitOnScore(
+    peers.map((_, i) => i).filter((i) => listedMs[i] <= medListed),
+    peers.map((_, i) => i).filter((i) => listedMs[i] > medListed),
+  );
+  const cut2023 = Date.parse('2023-12-31T00:00:00Z');
+  const oddsWfCalendar = fitOnScore(
+    peers.map((_, i) => i).filter((i) => listedMs[i] <= cut2023),
+    peers.map((_, i) => i).filter((i) => listedMs[i] > cut2023),
+  );
   const odds: OddsModel = {
     beta: betaFull,
     top8,
@@ -414,6 +477,7 @@ export function fitModel(snapshot: Snapshot): FitResult {
     sizeA, sizeB, sizeN: fidx.length, sizeMult100m, sizeMiss10f, sizeMissWF,
     sizeResidP25, sizeResidP75, sizeComps,
     odds, oddsBrier10f: brier(yO, p10), oddsAuc10f: auc(yO, p10), oddsBrierFull,
+    oddsCalibration, oddsRecordByYear, oddsWfMedian, oddsWfCalendar,
     peersN: peers.length, peersToken: yO.reduce((a, b) => a + b, 0),
   };
 }
@@ -592,7 +656,7 @@ export interface RadarData {
   model_version: string;
   size: { intercept: number; slope: number; n: number; mult_100m: number; miss_10fold: number; miss_walk_forward: number; resid_p25: number; resid_p75: number };
   size_comps: Array<[number, number]>;
-  odds: { brier_10fold: number; auc_10fold: number; brier_full: number; peers: number; peers_token: number; base_rate: number; beta: number[]; top8: string[]; cs: Record<string, number>; med: Record<string, number>; gmed: number; gm: number };
+  odds: { brier_10fold: number; auc_10fold: number; brier_full: number; peers: number; peers_token: number; base_rate: number; beta: number[]; top8: string[]; cs: Record<string, number>; med: Record<string, number>; gmed: number; gm: number; calibration: CalibrationBin[]; record_by_year: RecordYear[]; wf_median: WfScore; wf_calendar: WfScore };
   verdict_params: { drop_share: number; time_hours: number; time_rate_usd: number; farm_net_min: number };
   verdict_counts: { FARM: number; MARGINAL: number; SKIP: number };
   watchlist_size: number;
@@ -604,7 +668,7 @@ export interface RadarData {
   ledger_rows: LedgerRow[];
 }
 
-export const MODEL_VERSION = 'radar-v1-fit';
+export const MODEL_VERSION = 'radar-v2-fit';
 
 export function buildBoard(snapshot: Snapshot, fit: FitResult): BoardRow[] {
   const chosen = snapshot.protocols.filter(eligible);
@@ -674,7 +738,7 @@ export function buildRadar(snapshot: Snapshot, fit: FitResult): { board: BoardRo
     model_version: MODEL_VERSION,
     size: { intercept: fit.sizeA, slope: fit.sizeB, n: fit.sizeN, mult_100m: fit.sizeMult100m, miss_10fold: fit.sizeMiss10f, miss_walk_forward: fit.sizeMissWF, resid_p25: fit.sizeResidP25, resid_p75: fit.sizeResidP75 },
     size_comps: fit.sizeComps,
-    odds: { brier_10fold: fit.oddsBrier10f, auc_10fold: fit.oddsAuc10f, brier_full: fit.oddsBrierFull, peers: fit.peersN, peers_token: fit.peersToken, base_rate: fit.odds.baseRate, beta: fit.odds.beta, top8: fit.odds.top8, cs: fit.odds.cs, med: fit.odds.med, gmed: fit.odds.gmed, gm: fit.odds.gm },
+    odds: { brier_10fold: fit.oddsBrier10f, auc_10fold: fit.oddsAuc10f, brier_full: fit.oddsBrierFull, peers: fit.peersN, peers_token: fit.peersToken, base_rate: fit.odds.baseRate, beta: fit.odds.beta, top8: fit.odds.top8, cs: fit.odds.cs, med: fit.odds.med, gmed: fit.odds.gmed, gm: fit.odds.gm, calibration: fit.oddsCalibration, record_by_year: fit.oddsRecordByYear, wf_median: fit.oddsWfMedian, wf_calendar: fit.oddsWfCalendar },
     verdict_params: { drop_share: VERDICT.dropShare, time_hours: VERDICT.timeHours, time_rate_usd: VERDICT.timeRateUsd, farm_net_min: VERDICT.farmNetMin },
     verdict_counts: counts,
     watchlist_size: snapshot.watchlist.length,
